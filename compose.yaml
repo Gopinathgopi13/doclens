@@ -2,7 +2,10 @@
 # worker and database are reachable only on the private Compose network.
 name: doclens
 
-x-db-url: &db-url postgres://${POSTGRES_USER:-doclens}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-doclens}
+# Migrations run as the bootstrap owner role; API and worker use restricted roles (docs/03).
+x-migration-db-url: &migration-db-url postgres://${POSTGRES_USER:-doclens}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-doclens}
+x-app-db-url: &app-db-url postgres://doclens_app:${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}@db:5432/${POSTGRES_DB:-doclens}
+x-worker-db-url: &worker-db-url postgres://doclens_worker:${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in .env}@db:5432/${POSTGRES_DB:-doclens}
 
 services:
   db:
@@ -21,24 +24,31 @@ services:
       retries: 20
     restart: unless-stopped
 
-  # One-off: applies migrations, then exits. API and worker start only after it succeeds.
+  # One-off: applies migrations and enables runtime role logins, then exits. API and worker
+  # start only after it succeeds.
   migrate:
-    build: { context: ., target: api }
-    image: doclens-api:local
-    command: ['node', 'dist/db/migrate.js']
+    build: { context: ., target: migrate }
+    image: doclens-migrate:local
     environment:
-      MIGRATION_DATABASE_URL: *db-url
+      MIGRATION_DATABASE_URL: *migration-db-url
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD in .env}
+      WORKER_DB_PASSWORD: ${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in .env}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     depends_on:
       db: { condition: service_healthy }
     restart: 'no'
 
   api:
+    build: { context: ., target: api }
     image: doclens-api:local
     environment:
-      DATABASE_URL: *db-url
+      DATABASE_URL: *app-db-url
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PORT: 4000
+      NODE_ENV: production
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:${WEB_PORT:-3000}}
+      # The web proxy is the single trusted hop in front of the API.
+      TRUST_PROXY_HOPS: 1
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -58,7 +68,7 @@ services:
     image: doclens-api:local
     command: ['node', 'dist/workers/ingestion-worker.js']
     environment:
-      DATABASE_URL: *db-url
+      DATABASE_URL: *worker-db-url
       LOG_LEVEL: ${LOG_LEVEL:-info}
     depends_on:
       migrate: { condition: service_completed_successfully }

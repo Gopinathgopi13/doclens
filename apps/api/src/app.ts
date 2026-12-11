@@ -5,17 +5,36 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { serializeError, type Logger } from './infrastructure/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
+import { requireAllowedOrigin } from './middleware/origin-check.js';
+import { authRouter } from './modules/auth/auth.routes.js';
+import type { AuthService } from './modules/auth/auth.service.js';
+import type { AuthRateLimitConfig } from './modules/auth/rate-limit.js';
+import type { SessionCookieConfig } from './modules/auth/session-cookie.js';
 import { healthRouter, type HealthDependencies } from './modules/health/health.routes.js';
+
+export interface AppConfig {
+  webOrigin: string;
+  /** Proxies in front of the API that append X-Forwarded-For (see env TRUST_PROXY_HOPS). */
+  trustProxyHops: number;
+  sessionCookie: SessionCookieConfig;
+  authRateLimit: AuthRateLimitConfig;
+}
 
 export interface AppDependencies extends HealthDependencies {
   logger: Logger;
+  authService: AuthService;
+  config: AppConfig;
 }
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const HEALTH_PATH = `${API_BASE_PATH}/health`;
 
 export function createApp(deps: AppDependencies): Express {
+  const { config } = deps;
   const app = express();
+  // req.ip = the address `trustProxyHops` entries from the right of X-Forwarded-For. Entries
+  // further left are client-controlled and ignored. Never `true`, which trusts any value.
+  app.set('trust proxy', config.trustProxyHops);
 
   app.use(
     pinoHttp({
@@ -46,10 +65,24 @@ export function createApp(deps: AppDependencies): Express {
     }),
   );
   app.use(helmet());
+  // Every API response is per-user or live state: never cache it anywhere.
+  app.use((_req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  // Before body parsing, so cross-origin writes are rejected without reading the body.
+  app.use(requireAllowedOrigin(config.webOrigin));
   app.use(express.json({ limit: '100kb' }));
 
   app.use(HEALTH_PATH, healthRouter(deps));
-  // Feature modules (auth, documents, conversations) mount here in later phases.
+  app.use(
+    `${API_BASE_PATH}/auth`,
+    authRouter({
+      service: deps.authService,
+      cookie: config.sessionCookie,
+      rateLimit: config.authRateLimit,
+    }),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);

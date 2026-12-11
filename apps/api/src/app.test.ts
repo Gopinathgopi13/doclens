@@ -5,17 +5,12 @@ import {
 } from '@doclens/contracts';
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { createApp, type AppDependencies } from './app.js';
-import { createLogger } from './infrastructure/logger.js';
+import type { AppDependencies } from './app.js';
+import { WEB_ORIGIN } from './test/app-helpers.js';
+import { buildUnitApp } from './test/unit-app.js';
 
-function buildApp(overrides: Partial<AppDependencies> = {}) {
-  return createApp({
-    logger: createLogger({ level: 'silent', service: 'api' }),
-    checkDatabase: () => Promise.resolve(true),
-    isShuttingDown: () => false,
-    ...overrides,
-  });
-}
+const buildApp = (overrides: Partial<Omit<AppDependencies, 'config'>> = {}) =>
+  buildUnitApp(overrides).app;
 
 describe('GET /api/v1/health/live', () => {
   it('returns ok without touching the database', async () => {
@@ -81,6 +76,7 @@ describe('error envelope', () => {
   it('maps malformed JSON to VALIDATION_ERROR', async () => {
     const res = await request(buildApp())
       .post('/api/v1/health/live')
+      .set('Origin', WEB_ORIGIN)
       .set('content-type', 'application/json')
       .send('{"broken":');
     expect(res.status).toBe(400);
@@ -90,6 +86,7 @@ describe('error envelope', () => {
   it('maps oversized JSON bodies to 413', async () => {
     const res = await request(buildApp())
       .post('/api/v1/health/live')
+      .set('Origin', WEB_ORIGIN)
       .set('content-type', 'application/json')
       .send(JSON.stringify({ data: 'x'.repeat(200 * 1024) }));
     expect(res.status).toBe(413);

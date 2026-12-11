@@ -35,3 +35,11 @@ Alternative status insufficient_evidence with clear explanation, no fabricated r
 - `GET /health/live` → 200 `{ "status": "ok" }`; never checks dependencies.
 - `GET /health/ready` → 200 `{ "status": "ok", "checks": { "database": "ok" } }`, or 503 with `"unavailable"` when the database probe fails (2 s bound) or the process is draining for shutdown.
 - Every response carries `x-request-id`; a well-formed incoming id (`[A-Za-z0-9_-]{1,128}`) is reused, otherwise one is generated. Schemas live in `packages/contracts`.
+
+## Phase 3 amendments (auth)
+- `POST /auth/signup` `{email, password}` → 201 `{ user: { id, email, createdAt } }` + session cookie. Email is trimmed and lower-cased; password 12–128 characters. Duplicate → 409 `EMAIL_ALREADY_REGISTERED` (this reveals that an email is registered; accepted because there is no email verification flow, mitigated by rate limits).
+- `POST /auth/login` → 200 same body + a new session cookie; any presented session is revoked first. Wrong password and unknown email both return 401 `INVALID_CREDENTIALS` with identical message and comparable timing.
+- `POST /auth/logout` → 204, idempotent: revokes the presented session (if any) and clears the cookie.
+- `GET /auth/me` → 200 `{ user }` or 401 `UNAUTHENTICATED`.
+- New error codes: `INVALID_CREDENTIALS`, `EMAIL_ALREADY_REGISTERED`, `FORBIDDEN` (403, failed Origin check). `VALIDATION_ERROR` responses may include `details: [{ path, message }]`; submitted values are never echoed. Unknown body fields are rejected.
+- Every API response is `Cache-Control: no-store`. Request bodies are validated with the shared Zod schemas in `packages/contracts/src/auth.ts`.

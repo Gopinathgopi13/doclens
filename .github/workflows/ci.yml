@@ -32,19 +32,7 @@ jobs:
     name: Lint, typecheck, test, build
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      # Disposable database for integration tests. The password is a throwaway CI value.
-      postgres:
-        image: pgvector/pgvector:1.0.0-pg18
-        env:
-          POSTGRES_PASSWORD: ci-only
-          POSTGRES_DB: doclens_test
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres -d doclens_test"
-          --health-interval 5s --health-timeout 3s --health-retries 20
-    env:
-      TEST_DATABASE_URL: postgres://postgres:ci-only@localhost:5432/doclens_test
+    # Integration tests start their own throwaway pgvector container via the runner's Docker.
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -56,6 +44,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:integration
       - run: npm run build
 
   compose:
@@ -65,11 +54,28 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Generate throwaway environment
-        run: printf 'POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env
+        run: |
+          for name in POSTGRES_PASSWORD APP_DB_PASSWORD WORKER_DB_PASSWORD; do
+            printf '%s=%s\n' "$name" "$(openssl rand -hex 24)"
+          done > .env
       - run: docker compose config --quiet
       - run: docker compose up --build --detach --wait --wait-timeout 300
       - name: Readiness through the web proxy
         run: curl --fail --silent --show-error http://127.0.0.1:3000/api/v1/health/ready
+      - name: API and worker containers hold no migration credentials
+        run: |
+          for svc in api worker; do
+            if docker compose exec -T "$svc" env | grep -E '^(POSTGRES_PASSWORD|MIGRATION_DATABASE_URL|APP_DB_PASSWORD|WORKER_DB_PASSWORD)='; then
+              echo "$svc exposes migration or role-provisioning secrets" && exit 1
+            fi
+          done
+      - name: Auth smoke test through the web proxy
+        run: |
+          jar=$(mktemp)
+          curl --fail -sS -c "$jar" -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' \
+            -d '{"email":"ci@example.test","password":"correct horse battery staple"}' \
+            http://127.0.0.1:3000/api/v1/auth/signup
+          curl --fail -sS -b "$jar" http://127.0.0.1:3000/api/v1/auth/me
       - name: Service logs
         if: failure()
         run: docker compose logs --no-color

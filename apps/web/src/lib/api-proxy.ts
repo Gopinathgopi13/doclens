@@ -17,6 +17,9 @@ const FORWARDED_REQUEST_HEADERS = [
   'origin',
   'referer',
   'user-agent',
+  // Rewritten at the socket level by src/server/forwarded-for.ts so that its rightmost entry
+  // is the real client address; the API trusts only that entry (TRUST_PROXY_HOPS).
+  'x-forwarded-for',
 ] as const;
 
 // Hop-by-hop headers, and encoding/length headers that are wrong once fetch has decoded the

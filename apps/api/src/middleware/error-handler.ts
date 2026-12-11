@@ -23,7 +23,15 @@ const CODE_BY_STATUS: Readonly<Partial<Record<number, ErrorCode>>> = {
 export function toAppError(error: unknown): AppError {
   if (error instanceof AppError) return error;
   if (error instanceof z.ZodError) {
-    return new AppError(400, 'VALIDATION_ERROR', 'Request validation failed.', { cause: error });
+    // Zod issue messages describe the rule that failed; they do not echo submitted values.
+    const details = error.issues.map((issue) => ({
+      path: issue.path.map(String).join('.'),
+      message: issue.message,
+    }));
+    return new AppError(400, 'VALIDATION_ERROR', 'Request validation failed.', {
+      cause: error,
+      details,
+    });
   }
   const httpError = httpErrorSchema.safeParse(error);
   if (httpError.success) {
@@ -61,7 +69,12 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next
   // genReqId in app.ts always assigns a string id.
   const requestId = typeof req.id === 'string' ? req.id : 'unknown';
   const body: ErrorResponse = {
-    error: { code: appError.code, message: appError.message, requestId },
+    error: {
+      code: appError.code,
+      message: appError.message,
+      requestId,
+      ...(appError.details ? { details: appError.details } : {}),
+    },
   };
   res.status(appError.status).json(body);
 };

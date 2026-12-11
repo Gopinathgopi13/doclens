@@ -9,11 +9,6 @@ export interface HealthDependencies {
 export function healthRouter({ checkDatabase, isShuttingDown }: HealthDependencies): Router {
   const router = Router();
 
-  router.use((_req, res, next) => {
-    res.set('Cache-Control', 'no-store');
-    next();
-  });
-
   // Liveness: the process can serve HTTP. Deliberately ignores dependencies so a database
   // outage does not cause the orchestrator to restart healthy API containers.
   router.get('/live', (_req, res) => {

@@ -8,7 +8,14 @@ import tseslint from 'typescript-eslint';
 const WEB = 'apps/web/**/*.{ts,tsx}';
 
 export default defineConfig(
-  globalIgnores(['**/node_modules/', '**/dist/', '**/.next/', '**/coverage/', '**/next-env.d.ts']),
+  globalIgnores([
+    '**/node_modules/',
+    '**/dist/',
+    '**/.next/',
+    '**/coverage/',
+    '**/next-env.d.ts',
+    'apps/api/src/generated/',
+  ]),
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {
@@ -17,7 +24,10 @@ export default defineConfig(
     },
     rules: {
       '@typescript-eslint/restrict-template-expressions': ['error', { allowNumber: true }],
-      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        { argsIgnorePattern: '^_', ignoreRestSiblings: true },
+      ],
       '@typescript-eslint/consistent-type-imports': 'error',
     },
   },

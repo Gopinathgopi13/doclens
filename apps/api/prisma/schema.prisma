@@ -1,0 +1,253 @@
+// DocLens schema (docs/03). Prisma owns tables, keys and indexes. Things Prisma cannot express
+// (pgvector extension, CHECK constraints, the generated tsvector column, roles, grants, RLS
+// policies and SECURITY DEFINER auth functions) live in hand-written SQL inside the
+// migrations; see prisma/migrations/*/migration.sql.
+//
+// Ownership invariant: every owned child row references its parent through a composite
+// (id, owner_id) foreign key, so a row can never point at another owner's data.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum VersionStatus {
+  queued
+  processing
+  ready
+  failed
+
+  @@map("version_status")
+}
+
+enum JobStatus {
+  queued
+  running
+  succeeded
+  failed
+
+  @@map("job_status")
+}
+
+enum MessageRole {
+  user
+  assistant
+
+  @@map("message_role")
+}
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Normalized (trimmed, lower-cased) by the API; a CHECK constraint enforces lower case.
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sessions      Session[]
+  documents     Document[]
+  conversations Conversation[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// SHA-256 of the opaque cookie token. The token itself is never stored.
+  tokenHash Bytes    @unique @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Document {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId          String   @map("owner_id") @db.Uuid
+  title            String
+  activeVersionId  String?  @map("active_version_id") @db.Uuid
+  pendingVersionId String?  @map("pending_version_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner                 User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  activeVersion         DocumentVersion?       @relation("ActiveVersion", fields: [activeVersionId, id, ownerId], references: [id, documentId, ownerId], onDelete: NoAction, onUpdate: NoAction)
+  pendingVersion        DocumentVersion?       @relation("PendingVersion", fields: [pendingVersionId, id, ownerId], references: [id, documentId, ownerId], onDelete: NoAction, onUpdate: NoAction)
+  versions              DocumentVersion[]      @relation("DocumentVersions")
+  conversationDocuments ConversationDocument[]
+
+  @@unique([id, ownerId])
+  @@index([ownerId, updatedAt(sort: Desc)])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId       String        @map("owner_id") @db.Uuid
+  documentId    String        @map("document_id") @db.Uuid
+  versionNo     Int           @map("version_no")
+  filename      String
+  sha256        Bytes
+  mime          String
+  byteSize      Int           @map("byte_size")
+  /// Original PDF bytes; cleared once the version becomes obsolete.
+  originalBytes Bytes?        @map("original_bytes")
+  status        VersionStatus @default(queued)
+  pageCount     Int?          @map("page_count")
+  warnings      Json          @default("[]")
+  errorCode     String?       @map("error_code")
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  document      Document        @relation("DocumentVersions", fields: [documentId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  activeFor     Document[]      @relation("ActiveVersion")
+  pendingFor    Document[]      @relation("PendingVersion")
+  chunks        DocumentChunk[]
+  ingestionJobs IngestionJob[]
+
+  @@unique([documentId, versionNo])
+  @@unique([id, ownerId])
+  @@unique([id, documentId, ownerId])
+  @@index([ownerId, status])
+  @@map("document_versions")
+}
+
+model DocumentChunk {
+  id         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId    String                      @map("owner_id") @db.Uuid
+  documentId String                      @map("document_id") @db.Uuid
+  versionId  String                      @map("version_id") @db.Uuid
+  /// 1-based page number.
+  pageNumber Int                         @map("page_number")
+  ordinal    Int
+  text       String
+  /// text-embedding-3-small dimensions (docs/02). Exact cosine ranking; no ANN index yet.
+  embedding  Unsupported("vector(1536)")
+  /// GENERATED ALWAYS AS (to_tsvector('english', text)) STORED (hand-written in the migration).
+  /// Prisma introspects generated columns as dbgenerated defaults; this keeps diffs empty.
+  searchTsv  Unsupported("tsvector")?    @default(dbgenerated("to_tsvector('english'::regconfig, text)")) @map("search_tsv")
+  layout     Json?
+  createdAt  DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  version DocumentVersion @relation(fields: [versionId, documentId, ownerId], references: [id, documentId, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  sources MessageSource[]
+
+  @@unique([versionId, ordinal])
+  @@unique([id, versionId, ownerId])
+  @@index([ownerId, versionId])
+  @@index([searchTsv], type: Gin)
+  @@map("document_chunks")
+}
+
+model IngestionJob {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId    String    @map("owner_id") @db.Uuid
+  documentId String    @map("document_id") @db.Uuid
+  versionId  String    @unique @map("version_id") @db.Uuid
+  status     JobStatus @default(queued)
+  attempts   Int       @default(0)
+  /// Fencing token: only the holder of the current lease may write results.
+  leaseToken String?   @map("lease_token") @db.Uuid
+  leaseUntil DateTime? @map("lease_until") @db.Timestamptz(6)
+  runAfter   DateTime  @default(now()) @map("run_after") @db.Timestamptz(6)
+  errorCode  String?   @map("error_code")
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  version DocumentVersion @relation(fields: [versionId, documentId, ownerId], references: [id, documentId, ownerId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([status, runAfter])
+  @@index([ownerId, status])
+  @@map("ingestion_jobs")
+}
+
+model Conversation {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId   String   @map("owner_id") @db.Uuid
+  title     String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner     User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  documents ConversationDocument[]
+  messages  Message[]
+
+  @@unique([id, ownerId])
+  @@index([ownerId, updatedAt(sort: Desc)])
+  @@map("conversations")
+}
+
+/// Which documents a conversation depends on. NoAction on the document side means a document
+/// cannot be deleted while dependent conversations exist: lifecycle code must delete those
+/// conversations first (docs/03 "Delete and historical data").
+model ConversationDocument {
+  ownerId        String @map("owner_id") @db.Uuid
+  conversationId String @map("conversation_id") @db.Uuid
+  documentId     String @map("document_id") @db.Uuid
+
+  conversation Conversation @relation(fields: [conversationId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  document     Document     @relation(fields: [documentId, ownerId], references: [id, ownerId], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([conversationId, documentId])
+  @@index([documentId])
+  @@map("conversation_documents")
+}
+
+model Message {
+  id             String      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId        String      @map("owner_id") @db.Uuid
+  conversationId String      @map("conversation_id") @db.Uuid
+  role           MessageRole
+  content        String
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  conversation Conversation      @relation(fields: [conversationId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  sources      MessageSource[]
+  citations    MessageCitation[]
+
+  @@unique([id, ownerId])
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+/// Every chunk placed in the model context for a message, cited or not. NoAction on the chunk
+/// side means obsolete or deleted chunks cannot disappear while answers depending on them
+/// still exist; lifecycle code must invalidate those conversations in the same transaction.
+model MessageSource {
+  ownerId   String @map("owner_id") @db.Uuid
+  messageId String @map("message_id") @db.Uuid
+  versionId String @map("version_id") @db.Uuid
+  chunkId   String @map("chunk_id") @db.Uuid
+
+  message   Message           @relation(fields: [messageId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  chunk     DocumentChunk     @relation(fields: [chunkId, versionId, ownerId], references: [id, versionId, ownerId], onDelete: NoAction, onUpdate: NoAction)
+  citations MessageCitation[]
+
+  @@id([messageId, chunkId])
+  @@index([chunkId])
+  @@index([versionId])
+  @@map("message_sources")
+}
+
+/// A citation must reference one of the message's recorded sources (composite FK).
+model MessageCitation {
+  ownerId   String @map("owner_id") @db.Uuid
+  messageId String @map("message_id") @db.Uuid
+  chunkId   String @map("chunk_id") @db.Uuid
+  ordinal   Int
+
+  message Message       @relation(fields: [messageId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  source  MessageSource @relation(fields: [messageId, chunkId], references: [messageId, chunkId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([messageId, ordinal])
+  @@map("message_citations")
+}

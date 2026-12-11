@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev --port 3000",
+    "dev": "NODE_OPTIONS='--import ./preload.ts' next dev --port 3000",
     "build": "next build",
-    "start": "next start --port 3000",
+    "start": "NODE_OPTIONS='--import ./preload.ts' next start --port 3000",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run"
   },

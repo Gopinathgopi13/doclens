@@ -2,20 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { EnvValidationError, apiEnvSchema, loadEnv } from './env.js';
 
 const SECRET_URL = 'postgres://doclens:super-secret-pw@db:5432/doclens';
+const BASE = { DATABASE_URL: SECRET_URL, WEB_ORIGIN: 'http://localhost:3000' };
 
 describe('loadEnv', () => {
   it('applies defaults for optional settings', () => {
-    const env = loadEnv(apiEnvSchema, { DATABASE_URL: SECRET_URL });
+    const env = loadEnv(apiEnvSchema, BASE);
     expect(env).toMatchObject({ PORT: 4000, LOG_LEVEL: 'info', NODE_ENV: 'development' });
   });
 
   it('coerces numeric strings', () => {
-    expect(loadEnv(apiEnvSchema, { DATABASE_URL: SECRET_URL, PORT: '8080' }).PORT).toBe(8080);
+    expect(loadEnv(apiEnvSchema, { ...BASE, PORT: '8080' }).PORT).toBe(8080);
   });
 
   it('reports every invalid key without echoing values', () => {
     const run = () =>
-      loadEnv(apiEnvSchema, { DATABASE_URL: 'mysql://u:super-secret-pw@h/db', PORT: '99999' });
+      loadEnv(apiEnvSchema, {
+        ...BASE,
+        DATABASE_URL: 'mysql://u:super-secret-pw@h/db',
+        PORT: '99999',
+      });
 
     expect(run).toThrow(EnvValidationError);
     try {
@@ -29,6 +34,21 @@ describe('loadEnv', () => {
   });
 
   it('rejects a missing database URL', () => {
-    expect(() => loadEnv(apiEnvSchema, {})).toThrow(/DATABASE_URL/);
+    expect(() => loadEnv(apiEnvSchema, { WEB_ORIGIN: BASE.WEB_ORIGIN })).toThrow(/DATABASE_URL/);
+  });
+
+  it('normalizes WEB_ORIGIN to a bare origin', () => {
+    const env = loadEnv(apiEnvSchema, { ...BASE, WEB_ORIGIN: 'https://app.example.com/some/path' });
+    expect(env.WEB_ORIGIN).toBe('https://app.example.com');
+  });
+
+  it('requires https WEB_ORIGIN in production unless it is loopback', () => {
+    const prod = { ...BASE, NODE_ENV: 'production' };
+    expect(() => loadEnv(apiEnvSchema, { ...prod, WEB_ORIGIN: 'http://app.example.com' })).toThrow(
+      /WEB_ORIGIN/,
+    );
+    expect(loadEnv(apiEnvSchema, { ...prod, WEB_ORIGIN: 'http://127.0.0.1:3000' }).WEB_ORIGIN).toBe(
+      'http://127.0.0.1:3000',
+    );
   });
 });
