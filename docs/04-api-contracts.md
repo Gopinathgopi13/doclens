@@ -29,3 +29,9 @@ Example answer:
 {"status":"answered","answer":"The policy covers eligible inpatient expenses [1].","citations":[{"number":1,"documentId":"uuid","versionId":"uuid","filename":"policy.pdf","page":4,"excerpt":"The policy covers eligible inpatient expenses."}]}
 ```
 Alternative status insufficient_evidence with clear explanation, no fabricated references. Server derives citation metadata from authorized chunks. Preview link resolves current active version and checks version identity; stale citation returns 409/404 rather than opening wrong page. Limit context, question length, upload size, request duration. Error codes: VALIDATION_ERROR, UNAUTHENTICATED, NOT_FOUND, VERSION_CONFLICT, FILE_TOO_LARGE, UNSUPPORTED_PDF, RATE_LIMITED, PROVIDER_UNAVAILABLE. API errors never include stack traces or secrets. Document contracts using generated or maintained OpenAPI if time allows.
+
+## Phase 2 amendments
+- Added error codes `INTERNAL_ERROR` (unexpected server failure, 500, no details) and `SERVICE_UNAVAILABLE` (web proxy cannot reach the API: 502; API sends no response headers within `API_PROXY_TIMEOUT_MS`: 504; the timeout never cuts off a body already streaming). Oversized JSON bodies return 413 with `VALIDATION_ERROR`; `FILE_TOO_LARGE` stays reserved for uploads.
+- `GET /health/live` → 200 `{ "status": "ok" }`; never checks dependencies.
+- `GET /health/ready` → 200 `{ "status": "ok", "checks": { "database": "ok" } }`, or 503 with `"unavailable"` when the database probe fails (2 s bound) or the process is draining for shutdown.
+- Every response carries `x-request-id`; a well-formed incoming id (`[A-Za-z0-9_-]{1,128}`) is reused, otherwise one is generated. Schemas live in `packages/contracts`.

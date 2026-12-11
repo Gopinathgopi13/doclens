@@ -1,0 +1,6 @@
+# Optional override for running the API/web on the host against the Compose database:
+#   docker compose -f compose.yaml -f compose.dev.yaml up db migrate
+services:
+  db:
+    ports:
+      - '127.0.0.1:${DB_PORT:-5432}:5432'

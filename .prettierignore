@@ -1,0 +1,10 @@
+package-lock.json
+dist
+.next
+coverage
+apps/api/drizzle/meta
+# Pre-existing specification pack; kept byte-for-byte as authored.
+docs
+AGENTS.md
+CLAUDE.md
+START-HERE.md

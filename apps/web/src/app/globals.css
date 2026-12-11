@@ -1,0 +1,11 @@
+@import 'tailwindcss';
+
+/* Design tokens from docs/07. Components consume these via Tailwind utilities (e.g. bg-canvas). */
+@theme {
+  --color-canvas: #f7f8fa;
+  --color-surface: #ffffff;
+  --color-ink: #172033;
+  --color-muted: #64748b;
+  --color-border: #e2e8f0;
+  --color-accent: #4f46e5;
+}

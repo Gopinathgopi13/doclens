@@ -1,0 +1,50 @@
+{
+  "name": "doclens",
+  "private": true,
+  "workspaces": [
+    "packages/contracts",
+    "apps/api",
+    "apps/web"
+  ],
+  "packageManager": "npm@11.20.0",
+  "engines": {
+    "node": ">=26.13.0",
+    "npm": ">=11.20.0"
+  },
+  "scripts": {
+    "dev:api": "npm run build -w @doclens/contracts && npm run dev -w @doclens/api",
+    "dev:worker": "npm run build -w @doclens/contracts && npm run dev:worker -w @doclens/api",
+    "dev:web": "npm run build -w @doclens/contracts && npm run dev -w @doclens/web",
+    "build": "npm run build --workspaces",
+    "lint": "eslint . --max-warnings=0",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test --workspaces",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.12",
+    "eslint": "10.16.0",
+    "eslint-config-next": "16.5.1",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.2",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "eslint-plugin-react": {
+      "eslint": "$eslint"
+    },
+    "eslint-plugin-import": {
+      "eslint": "$eslint"
+    },
+    "eslint-plugin-jsx-a11y": {
+      "eslint": "$eslint"
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}
