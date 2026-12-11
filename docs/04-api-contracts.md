@@ -1,0 +1,31 @@
+# API contracts
+
+Base /api/v1, JSON except multipart upload and PDF bytes. Consistent error: { error: { code, message, requestId } }. Validate with Zod. Use cursor pagination (or bounded limit/offset for MVP). Derive owner from session, never request body. Return 404 for foreign resources. All mutations require same-origin CSRF defense and session except signup/login (still origin checked).
+
+| Method | Path | Result |
+|---|---|---|
+| POST | /auth/signup | 201 user + session cookie |
+| POST | /auth/login | 200 user + session cookie |
+| POST | /auth/logout | 204 |
+| GET | /auth/me | 200 public profile |
+| GET | /documents | 200 list + statuses |
+| POST | /documents | multipart file, 202 document + job status |
+| GET | /documents/:id | metadata/status/active and pending version |
+| GET | /documents/:id/preview | authenticated active PDF, no-store |
+| POST | /documents/:id/versions | multipart replacement, 202 |
+| POST | /documents/:id/retry | retry failed pending ingestion, 202 |
+| DELETE | /documents/:id/pending | discard failed/staged version, 204 |
+| DELETE | /documents/:id | hard delete active application data, 204 |
+| GET | /conversations | 200 list |
+| POST | /conversations | 201 conversation |
+| GET | /conversations/:id | 200 conversation with messages/citations |
+| POST | /conversations/:id/messages | question + documentIds, 200 grounded result |
+| DELETE | /conversations/:id | 204 |
+| GET | /health/live | process liveness |
+| GET | /health/ready | dependency readiness |
+
+Example answer:
+```json
+{"status":"answered","answer":"The policy covers eligible inpatient expenses [1].","citations":[{"number":1,"documentId":"uuid","versionId":"uuid","filename":"policy.pdf","page":4,"excerpt":"The policy covers eligible inpatient expenses."}]}
+```
+Alternative status insufficient_evidence with clear explanation, no fabricated references. Server derives citation metadata from authorized chunks. Preview link resolves current active version and checks version identity; stale citation returns 409/404 rather than opening wrong page. Limit context, question length, upload size, request duration. Error codes: VALIDATION_ERROR, UNAUTHENTICATED, NOT_FOUND, VERSION_CONFLICT, FILE_TOO_LARGE, UNSUPPORTED_PDF, RATE_LIMITED, PROVIDER_UNAVAILABLE. API errors never include stack traces or secrets. Document contracts using generated or maintained OpenAPI if time allows.
