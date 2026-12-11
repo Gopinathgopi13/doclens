@@ -1,8 +1,9 @@
 # DocLens
 
-Grounded question answering over your own PDF documents. **Status: Phase 3 (database and
-authentication).** Accounts and sessions work end to end through the API; document upload,
-retrieval, chat and the real UI are not implemented yet; see
+Grounded question answering over your own PDF documents. **Status: Phase 4 (document management
+and ingestion).** Accounts, sessions, PDF upload/replace/delete and background ingestion
+(extraction, chunking, embeddings, atomic publication) work end to end through the API.
+Retrieval, question answering and the real UI are not implemented yet; see
 [docs/09-implementation-plan.md](docs/09-implementation-plan.md).
 
 ## What exists today
@@ -36,6 +37,16 @@ loopback. The one-off `migrate` service applies migrations as the owner role and
 restricted `doclens_app`/`doclens_worker` logins; API and worker connect only as those roles.
 Stop with `docker compose down` (add `--volumes` to delete the database).
 
+**Embeddings / external processing:** set `OPENAI_API_KEY` in `.env` for the worker to ingest
+documents. Extracted document text is then sent to OpenAI (or the endpoint in `OPENAI_BASE_URL`)
+and is subject to that provider's retention policy. Without a key the stack still starts, but
+uploads stay `processing`. To try the full pipeline without a key, use the test-only stub:
+
+```sh
+docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
+tests/e2e/upload-smoke.sh tests/e2e/fixtures/policy.pdf   # signup → upload → ready → preview → replace → delete
+```
+
 Try the API through the web proxy (unsafe requests need the `Origin` header):
 
 ```sh
@@ -43,6 +54,8 @@ curl -c jar -H 'Origin: http://localhost:3000' -H 'Content-Type: application/jso
   -d '{"email":"me@example.test","password":"correct horse battery staple"}' \
   http://127.0.0.1:3000/api/v1/auth/signup
 curl -b jar http://127.0.0.1:3000/api/v1/auth/me
+curl -b jar -H 'Origin: http://localhost:3000' -F 'file=@tests/e2e/fixtures/policy.pdf' \
+  http://127.0.0.1:3000/api/v1/documents
 ```
 
 ## Develop on the host
@@ -78,28 +91,34 @@ the web proxy. Logs are JSON; pipe through `npx pino-pretty`.
 
 ## Verification (2026-12-11, Linux, Node 26.13.1, Docker 29.9)
 
-Actually run locally for Phase 3:
+Actually run locally for Phase 4:
 
 - `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build`: passed.
-- `npm test`: 81 passed (contracts 10, API 58, web 13).
-- `npm run test:integration` (self-provisioned `pgvector/pgvector:1.0.0-pg18` container): 95/95
-  passed (fresh migration, drift check, schema constraints, RLS as `doclens_app`/`doclens_worker`,
-  privilege checks, auth flows).
-- `docker compose build --no-cache` and `docker compose up --wait` on fresh volumes: db, api, web
-  healthy, migrate exited 0, worker running. API connects as `doclens_app`, worker as
-  `doclens_worker` (`pg_stat_activity`). Through the web proxy: signup 201 with HttpOnly cookie,
-  me 200, foreign Origin 403, wrong password 401 (429 after 10 failures for that email from one
-  IP), logout 204 then me 401; spoofed `X-Forwarded-For` did not evade the per-IP limit (429).
-- Gitleaks over the staged tree and history: no leaks. API and worker containers expose no
-  migration or role-provisioning secrets (`docker compose exec <svc> env`).
+- `npm test`: 153 passed (contracts 10, API 127, web 16), including real PDF.js extraction of the
+  synthetic fixtures, chunking and the embedding provider against a mocked `fetch`.
+- `npm run test:integration` (self-provisioned `pgvector/pgvector:1.0.0-pg18` container): 145/145
+  passed (schema, RLS and privileges as the real runtime roles, auth, documents API, worker queue,
+  leases, retries, replacement, deletion races).
+- Fresh `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all services
+  healthy; `tests/e2e/upload-smoke.sh` passed through the web proxy (upload → ready → preview
+  bytes identical → replacement ready → delete → preview 404); `tests/e2e/oversize-check.sh`:
+  oversized uploads return 413 through the proxy (Content-Length and chunked, repeated); a 20 MB
+  upload throttled to ~50 s is not cut off by the proxy's 30 s response timeout; invalid PDF
+  422; foreign Origin 403; worker logs contain no document text; worker exits 0 on SIGTERM.
+- **Not verified:** a live OpenAI embedding call (no API key was available). The OpenAI client
+  was tested only against mocked responses and the OpenAI-compatible stub.
 
-The GitHub Actions workflow (secret scan, verify incl. integration tests, Compose health + auth
-smoke test) has not run yet; it will on the first push.
+The GitHub Actions workflow (secret scan; verify incl. integration tests; Compose health, auth
+smoke and upload pipeline) has not run yet; it will on the first push.
 
 ## Known limitations
 
 - Rate-limit counters are in memory per API process (see docs/06 Phase 3 amendments).
 - Signup reveals whether an email is registered (409); there is no email verification or
   password reset.
-- No CSP yet (Phase 6). No document, chat or worker job features yet (Phases 4–5).
-- External processing disclosure: no AI provider is called yet.
+- No CSP yet (Phase 6). No retrieval, chat or UI yet (Phases 5–6).
+- PDF extraction is heuristic: two-cell tables, complex multi-column pages mixed with tables,
+  rotated text and scanned pages (no OCR) are not reliably interpreted; warnings say so.
+- PDFs are stored in PostgreSQL and buffered in API memory during upload (MVP trade-off).
+- Deleting a document cannot remove copies in database backups/WAL, data already sent to the
+  embedding provider, or files users downloaded (docs/06 Phase 4 amendments).

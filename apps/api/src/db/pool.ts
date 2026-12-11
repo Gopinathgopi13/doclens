@@ -1,11 +1,16 @@
 import pg from 'pg';
 import type { Logger } from '../infrastructure/logger.js';
 
-export function createPool(connectionString: string, logger: Logger, applicationName: string) {
+export function createPool(
+  connectionString: string,
+  logger: Logger,
+  applicationName: string,
+  max = 10,
+) {
   const pool = new pg.Pool({
     connectionString,
     application_name: applicationName,
-    max: 10,
+    max,
     connectionTimeoutMillis: 5_000,
     idleTimeoutMillis: 30_000,
     // Server-side bound on any single statement; callers needing longer must opt in explicitly.

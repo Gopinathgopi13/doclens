@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EnvValidationError, apiEnvSchema, loadEnv } from './env.js';
+import { EnvValidationError, apiEnvSchema, loadEnv, workerEnvSchema } from './env.js';
 
 const SECRET_URL = 'postgres://doclens:super-secret-pw@db:5432/doclens';
 const BASE = { DATABASE_URL: SECRET_URL, WEB_ORIGIN: 'http://localhost:3000' };
@@ -50,5 +50,30 @@ describe('loadEnv', () => {
     expect(loadEnv(apiEnvSchema, { ...prod, WEB_ORIGIN: 'http://127.0.0.1:3000' }).WEB_ORIGIN).toBe(
       'http://127.0.0.1:3000',
     );
+  });
+
+  it.each([
+    ['http://proxy.example.com/v1', 'false', false],
+    ['http://proxy.example.com/v1', 'true', false], // public host: the override cannot enable it
+    ['http://203.0.113.5/v1', 'true', false],
+    ['http://embedding-stub:8080/v1', 'false', false],
+    ['http://embedding-stub:8080/v1', 'true', true], // private service name + explicit override
+    ['http://127.0.0.1:8080/v1', 'false', true],
+    ['https://api.openai.com/v1', 'false', true],
+  ])('production OPENAI_BASE_URL %s with override=%s accepted=%s', (url, override, accepted) => {
+    const env = {
+      DATABASE_URL: SECRET_URL,
+      NODE_ENV: 'production',
+      OPENAI_BASE_URL: url,
+      OPENAI_ALLOW_INSECURE_BASE_URL: override,
+    };
+    if (accepted) expect(loadEnv(workerEnvSchema, env).OPENAI_BASE_URL).toBe(url);
+    else expect(() => loadEnv(workerEnvSchema, env)).toThrow(/OPENAI_BASE_URL/);
+  });
+
+  it('treats an empty OPENAI_API_KEY as unset', () => {
+    expect(
+      loadEnv(workerEnvSchema, { DATABASE_URL: SECRET_URL, OPENAI_API_KEY: '' }).OPENAI_API_KEY,
+    ).toBeUndefined();
   });
 });

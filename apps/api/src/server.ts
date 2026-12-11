@@ -7,6 +7,9 @@ import { createLogger } from './infrastructure/logger.js';
 import { onShutdown, runMain } from './lib/process.js';
 import { createAuthRepository } from './modules/auth/auth.repository.js';
 import { createAuthService } from './modules/auth/auth.service.js';
+import { createDocumentsService } from './modules/documents/documents.service.js';
+import { inspectPdfIsolated } from './modules/ingestion/pdf/run-pdf-task.js';
+import { createSemaphore } from './lib/semaphore.js';
 import { sessionCookieConfig } from './modules/auth/session-cookie.js';
 
 runMain('api', async () => {
@@ -15,6 +18,8 @@ runMain('api', async () => {
   const pool = createPool(env.DATABASE_URL, logger, 'doclens-api');
   const prisma = createPrismaClient(pool);
 
+  // Each inspection is a parsing thread with its own heap: bound how many run at once.
+  const inspections = createSemaphore(env.PDF_INSPECT_CONCURRENCY);
   let shuttingDown = false;
   const app = createApp({
     logger,
@@ -23,6 +28,23 @@ runMain('api', async () => {
     authService: createAuthService({
       repository: createAuthRepository(prisma),
       sessionTtlSeconds: env.SESSION_TTL_HOURS * 3_600,
+    }),
+    documentsService: createDocumentsService({
+      prisma,
+      limits: {
+        maxBytes: env.DOC_MAX_BYTES,
+        maxPages: env.DOC_MAX_PAGES,
+        maxDocuments: env.DOC_MAX_PER_ACCOUNT,
+        maxStoredBytes: env.DOC_MAX_ACCOUNT_BYTES,
+      },
+      inspectPdf: (bytes) =>
+        inspections.run(() =>
+          inspectPdfIsolated(bytes, {
+            maxPages: env.DOC_MAX_PAGES,
+            timeoutMs: env.PDF_INSPECT_TIMEOUT_MS,
+            memoryMb: env.PDF_INSPECT_MEMORY_MB,
+          }),
+        ),
     }),
     config: {
       webOrigin: env.WEB_ORIGIN,
@@ -33,10 +55,17 @@ runMain('api', async () => {
         perIp: env.AUTH_RATE_LIMIT_PER_IP,
         loginFailuresPerEmail: env.AUTH_LOGIN_FAILURES_PER_EMAIL,
       },
+      maxUploadBytes: env.DOC_MAX_BYTES,
+      uploadIdleTimeoutMs: env.DOC_UPLOAD_IDLE_TIMEOUT_MS,
+      uploadDeadlineMs: env.DOC_UPLOAD_DEADLINE_MS,
+      uploadConcurrency: env.DOC_UPLOAD_CONCURRENCY,
+      uploadsPerUserPerWindow: env.DOC_UPLOADS_PER_USER,
     },
   });
 
   const server = app.listen(env.PORT);
+  // Node's own per-request bound sits above the upload deadline so the API answers first.
+  server.requestTimeout = env.DOC_UPLOAD_DEADLINE_MS + 60_000;
   try {
     // Rejects on a listen 'error' (e.g. EADDRINUSE) so runMain reports it as a startup failure.
     await once(server, 'listening');

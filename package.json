@@ -17,7 +17,7 @@
     "dev:web": "npm run build -w @doclens/contracts && npm run dev -w @doclens/web",
     "build": "npm run build --workspaces",
     "lint": "npm run generate -w @doclens/api && eslint . --max-warnings=0",
-    "typecheck": "npm run typecheck --workspaces",
+    "typecheck": "npm run typecheck --workspaces && tsc -p tests/tsconfig.json",
     "test": "npm run test --workspaces",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

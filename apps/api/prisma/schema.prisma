@@ -92,21 +92,25 @@ model Document {
 }
 
 model DocumentVersion {
-  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  ownerId       String        @map("owner_id") @db.Uuid
-  documentId    String        @map("document_id") @db.Uuid
-  versionNo     Int           @map("version_no")
-  filename      String
-  sha256        Bytes
-  mime          String
-  byteSize      Int           @map("byte_size")
+  id                  String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId             String        @map("owner_id") @db.Uuid
+  documentId          String        @map("document_id") @db.Uuid
+  versionNo           Int           @map("version_no")
+  filename            String
+  sha256              Bytes
+  mime                String
+  byteSize            Int           @map("byte_size")
   /// Original PDF bytes; cleared once the version becomes obsolete.
-  originalBytes Bytes?        @map("original_bytes")
-  status        VersionStatus @default(queued)
-  pageCount     Int?          @map("page_count")
-  warnings      Json          @default("[]")
-  errorCode     String?       @map("error_code")
-  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  originalBytes       Bytes?        @map("original_bytes")
+  status              VersionStatus @default(queued)
+  pageCount           Int?          @map("page_count")
+  warnings            Json          @default("[]")
+  errorCode           String?       @map("error_code")
+  /// Embedding model and dimensions used for this version's chunks. Retrieval must only
+  /// compare vectors from the configured model; never mix incompatible embeddings.
+  embeddingModel      String?       @map("embedding_model")
+  embeddingDimensions Int?          @map("embedding_dimensions")
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
 
   document      Document        @relation("DocumentVersions", fields: [documentId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
   activeFor     Document[]      @relation("ActiveVersion")

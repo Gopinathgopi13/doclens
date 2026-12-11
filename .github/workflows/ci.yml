@@ -59,7 +59,8 @@ jobs:
             printf '%s=%s\n' "$name" "$(openssl rand -hex 24)"
           done > .env
       - run: docker compose config --quiet
-      - run: docker compose up --build --detach --wait --wait-timeout 300
+      # compose.e2e.yaml adds a test-only embedding stub so ingestion can run without a key.
+      - run: docker compose -f compose.yaml -f compose.e2e.yaml up --build --detach --wait --wait-timeout 300
       - name: Readiness through the web proxy
         run: curl --fail --silent --show-error http://127.0.0.1:3000/api/v1/health/ready
       - name: API and worker containers hold no migration credentials
@@ -76,9 +77,13 @@ jobs:
             -d '{"email":"ci@example.test","password":"correct horse battery staple"}' \
             http://127.0.0.1:3000/api/v1/auth/signup
           curl --fail -sS -b "$jar" http://127.0.0.1:3000/api/v1/auth/me
+      - name: Upload → ready → preview → replace → delete through the web proxy
+        run: tests/e2e/upload-smoke.sh tests/e2e/fixtures/policy.pdf
+      - name: Oversized uploads return 413 through the web proxy
+        run: tests/e2e/oversize-check.sh 10
       - name: Service logs
         if: failure()
-        run: docker compose logs --no-color
+        run: docker compose -f compose.yaml -f compose.e2e.yaml logs --no-color
       - name: Tear down
         if: always()
-        run: docker compose down --volumes
+        run: docker compose -f compose.yaml -f compose.e2e.yaml down --volumes

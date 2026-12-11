@@ -19,10 +19,14 @@ export async function withOwner<T>(
   prisma: PrismaClient,
   ownerId: string,
   work: (tx: OwnerTransaction) => Promise<T>,
+  options: { timeoutMs?: number } = {},
 ): Promise<T> {
   const owner = ownerIdSchema.parse(ownerId);
-  return prisma.$transaction(async (tx) => {
-    await tx.$queryRaw`SELECT set_config('app.current_owner_id', ${owner}, true)`;
-    return work(tx);
-  });
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$queryRaw`SELECT set_config('app.current_owner_id', ${owner}, true)`;
+      return work(tx);
+    },
+    { timeout: options.timeoutMs ?? 10_000, maxWait: 10_000 },
+  );
 }

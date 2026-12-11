@@ -1,0 +1,22 @@
+# TEST-ONLY override: points the worker at a deterministic, OpenAI-compatible embedding stub so
+# the full upload → ready pipeline can be verified without a real API key or network access.
+# Never use for real documents.
+#   docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
+services:
+  embedding-stub:
+    image: node:26.15.0-alpine
+    command: ['node', '/stub/embedding-stub.mts']
+    environment:
+      STUB_DELAY_MS: ${STUB_DELAY_MS:-0}
+    volumes:
+      - ./tests/e2e/embedding-stub.mts:/stub/embedding-stub.mts:ro
+
+  worker:
+    environment:
+      OPENAI_API_KEY: test-only-stub-key
+      OPENAI_BASE_URL: http://embedding-stub:8080/v1
+      # Plain HTTP is refused in production unless explicitly allowed (test stub only).
+      OPENAI_ALLOW_INSECURE_BASE_URL: 'true'
+      WORKER_POLL_INTERVAL_MS: 500
+    depends_on:
+      embedding-stub: { condition: service_started }

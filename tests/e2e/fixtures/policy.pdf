@@ -1,0 +1,62 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R 9 0 R] /Count 3 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Length 430 >>
+stream
+BT /F1 18 Tf 1 0 0 1 72 740 Tm (Acme Health Policy) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 720 Tm (This policy describes the benefits available to members of the Acme plan.) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 706 Tm (Coverage begins on the first day of the month after enrollment is approved.) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 692 Tm (Members must keep their contact details up to date at all times.) Tj ET
+BT /F1 9 Tf 1 0 0 1 300 40 Tm (1) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 253 >>
+stream
+BT /F1 11 Tf 1 0 0 1 72 720 Tm (Inpatient expenses are covered up to an annual limit of 50,000 dollars.) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 706 Tm (Outpatient visits require a copayment of 25 dollars per visit.) Tj ET
+BT /F1 9 Tf 1 0 0 1 300 40 Tm (2) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Length 143 >>
+stream
+BT /F1 11 Tf 1 0 0 1 72 720 Tm (Claims must be submitted within 90 days of the date of service.) Tj ET
+BT /F1 9 Tf 1 0 0 1 300 40 Tm (3) Tj ET
+endstream
+endobj
+9 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 8 0 R >>
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000133 00000 n 
+0000000230 00000 n 
+0000000710 00000 n 
+0000000836 00000 n 
+0000001139 00000 n 
+0000001265 00000 n 
+0000001458 00000 n 
+trailer
+<< /Size 10 /Root 1 0 R >>
+startxref
+1584
+%%EOF

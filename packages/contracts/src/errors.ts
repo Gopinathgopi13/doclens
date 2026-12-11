@@ -6,6 +6,7 @@ import { z } from 'zod';
  */
 export const errorCodeSchema = z.enum([
   'VALIDATION_ERROR',
+  'REQUEST_TIMEOUT',
   'UNAUTHENTICATED',
   'INVALID_CREDENTIALS',
   'EMAIL_ALREADY_REGISTERED',
@@ -13,7 +14,12 @@ export const errorCodeSchema = z.enum([
   'NOT_FOUND',
   'VERSION_CONFLICT',
   'FILE_TOO_LARGE',
+  'UNSUPPORTED_MEDIA_TYPE',
+  'INVALID_PDF',
+  'ENCRYPTED_PDF',
+  'TOO_MANY_PAGES',
   'UNSUPPORTED_PDF',
+  'QUOTA_EXCEEDED',
   'RATE_LIMITED',
   'PROVIDER_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',

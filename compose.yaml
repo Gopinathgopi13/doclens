@@ -49,6 +49,10 @@ services:
       WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:${WEB_PORT:-3000}}
       # The web proxy is the single trusted hop in front of the API.
       TRUST_PROXY_HOPS: 1
+      DOC_MAX_BYTES: ${DOC_MAX_BYTES:-26214400}
+      DOC_MAX_PAGES: ${DOC_MAX_PAGES:-300}
+      DOC_MAX_PER_ACCOUNT: ${DOC_MAX_PER_ACCOUNT:-20}
+      DOC_MAX_ACCOUNT_BYTES: ${DOC_MAX_ACCOUNT_BYTES:-262144000}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -61,7 +65,8 @@ services:
     stop_grace_period: 15s
     deploy:
       resources:
-        limits: { memory: 512m }
+        # Uploads are buffered in memory (≤ DOC_MAX_BYTES each) and hex-encoded for bytea.
+        limits: { memory: 1g }
     restart: unless-stopped
 
   worker:
@@ -70,10 +75,19 @@ services:
     environment:
       DATABASE_URL: *worker-db-url
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      NODE_ENV: production
+      # Without a key the worker starts but leaves documents queued. Document text is sent to
+      # this provider for embedding (see README "External processing").
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      DOC_MAX_PAGES: ${DOC_MAX_PAGES:-300}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
     depends_on:
       migrate: { condition: service_completed_successfully }
     init: true
-    stop_grace_period: 15s
+    # Lets in-flight jobs finish or be released (SHUTDOWN_TIMEOUT_MS defaults to 30 s).
+    stop_grace_period: 35s
     deploy:
       resources:
         limits: { memory: 1g }

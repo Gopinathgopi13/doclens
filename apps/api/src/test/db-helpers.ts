@@ -76,8 +76,9 @@ export async function createOwnedGraph(admin: pg.Pool, ownerId: string): Promise
   );
   const versionId = await one(
     `INSERT INTO document_versions
-       (owner_id, document_id, version_no, filename, sha256, mime, byte_size, original_bytes, status, page_count)
-     VALUES ($1, $2, 1, 'policy.pdf', $3, 'application/pdf', 4, '\\x25504446', 'ready', 1) RETURNING id`,
+       (owner_id, document_id, version_no, filename, sha256, mime, byte_size, original_bytes, status, page_count,
+        embedding_model, embedding_dimensions)
+     VALUES ($1, $2, 1, 'policy.pdf', $3, 'application/pdf', 4, '\\x25504446', 'ready', 1, 'fixture-model', 1536) RETURNING id`,
     [ownerId, documentId, randomBytes(32)],
   );
   await admin.query('UPDATE documents SET active_version_id = $1 WHERE id = $2', [

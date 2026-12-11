@@ -50,3 +50,10 @@ One web container, API container, worker container, database container and a one
 - Password hashing uses Node's built-in `crypto.argon2` (Argon2id, OWASP parameters), so no native hashing dependency is needed.
 - The Compose `migrate` service is its own image target (it needs the Prisma CLI, a dev dependency); the API image keeps production dependencies only.
 - Client IP: Next.js keeps a client-supplied `X-Forwarded-For`, so the web container appends the real TCP peer through Node's `http.server.request.start` diagnostics channel (`apps/web/preload.ts`), and the API trusts exactly `TRUST_PROXY_HOPS` hops. Details in docs/06 amendments.
+
+## Phase 4 amendments (documents and ingestion)
+- Libraries: `pdfjs-dist` 6.5 (legacy Node build; PDF.js 6 no longer evaluates document code, so the former `isEvalSupported` switch no longer exists), `gpt-tokenizer` (cl100k_base, the tokenizer of text-embedding-3-*), `busboy` for streaming multipart parsing. The OpenAI provider uses plain `fetch` rather than the SDK.
+- PDF parsing (upload-time inspection in the API and full extraction in the worker) runs in a `worker_threads` thread with a V8 heap cap and a hard timeout, so a hostile or pathological PDF cannot block the event loop or exhaust process memory.
+- The worker container runs the same image with `node dist/workers/ingestion-worker.js`; concurrency 2 by default. Without `OPENAI_API_KEY` it starts but claims nothing, so a fresh Compose stack still boots without secrets.
+- `compose.e2e.yaml` + `tests/e2e/embedding-stub.mts` provide a deterministic, OpenAI-compatible embedding stub for end-to-end checks (CI and local). It is test-only and not part of `compose.yaml`.
+- API container memory limit raised to 1 GiB: uploads are buffered (≤ 25 MiB each) and the driver hex-encodes `bytea`. Storing PDFs in PostgreSQL remains the MVP trade-off from Phase 1.

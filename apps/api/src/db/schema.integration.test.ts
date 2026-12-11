@@ -276,6 +276,15 @@ describe('database roles and privileges', () => {
         owned: 0,
       },
       {
+        rolname: 'doclens_queue',
+        rolsuper: false,
+        rolbypassrls: false,
+        rolcreaterole: false,
+        rolcreatedb: false,
+        rolcanlogin: false,
+        owned: 0,
+      },
+      {
         rolname: 'doclens_worker',
         rolsuper: false,
         rolbypassrls: false,

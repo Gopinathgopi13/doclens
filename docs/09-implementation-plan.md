@@ -21,4 +21,4 @@ chore: initialize workspace and compose; feat: implement secure sessions and dat
 
 ## Amendments
 - Package manager: npm workspaces; ORM/migrations: Prisma 7 (both owner decisions, recorded in docs/02 "Phase 2 amendments" and "Phase 3 amendments").
-- Status: Phase 2 committed (`chore: initialize workspace and compose`); Phase 3 committed (`feat: implement secure sessions and database schema`); Phase 4 in progress.
+- Status: Phase 2 committed (`chore: initialize workspace and compose`); Phase 3 committed (`feat: implement secure sessions and database schema`); Phase 4 implemented, awaiting review.

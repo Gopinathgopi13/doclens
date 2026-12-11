@@ -98,19 +98,32 @@ export async function proxyToApi(request: Request, options: ProxyOptions): Promi
   }
 
   const hasBody = request.method !== 'GET' && request.method !== 'HEAD';
-  // The timeout bounds only the wait for the API's response headers. It must not abort an
-  // in-progress body transfer (large uploads/downloads), so it is cleared once fetch resolves.
-  // The body remains tied to request.signal, so a client disconnect still cancels it.
+  // The timeout bounds only the API's think time: it starts once the request body has been
+  // fully forwarded (immediately for bodyless requests) and is cleared when response headers
+  // arrive. A slow but progressing upload or download is never cut off by it. A stalled
+  // client upload is bounded by the Node server's request timeout instead. The transfer stays
+  // tied to request.signal, so a client disconnect still cancels it.
   const headersDeadline = new AbortController();
-  const timer = setTimeout(() => {
-    headersDeadline.abort(new DOMException('API response timed out', 'TimeoutError'));
-  }, options.timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startDeadline = () => {
+    timer ??= setTimeout(() => {
+      headersDeadline.abort(new DOMException('API response timed out', 'TimeoutError'));
+    }, options.timeoutMs);
+  };
+  let body: ReadableStream<Uint8Array> | null = null;
+  if (hasBody && request.body) {
+    body = request.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({ flush: startDeadline }),
+    );
+  } else {
+    startDeadline();
+  }
   let upstream: Response;
   try {
     upstream = await (options.fetchImpl ?? fetch)(target, {
       method: request.method,
       headers,
-      body: hasBody ? request.body : null,
+      body,
       // Required by Node's fetch to stream a request body (uploads are not buffered here).
       duplex: 'half',
       redirect: 'manual',

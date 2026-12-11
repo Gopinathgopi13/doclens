@@ -43,3 +43,20 @@ Alternative status insufficient_evidence with clear explanation, no fabricated r
 - `GET /auth/me` → 200 `{ user }` or 401 `UNAUTHENTICATED`.
 - New error codes: `INVALID_CREDENTIALS`, `EMAIL_ALREADY_REGISTERED`, `FORBIDDEN` (403, failed Origin check). `VALIDATION_ERROR` responses may include `details: [{ path, message }]`; submitted values are never echoed. Unknown body fields are rejected.
 - Every API response is `Cache-Control: no-store`. Request bodies are validated with the shared Zod schemas in `packages/contracts/src/auth.ts`.
+
+## Phase 4 amendments (documents)
+All under `/api/v1/documents`, session required (checked before any body is read), unsafe methods require the `Origin` check. Foreign, missing and malformed ids are 404. Schemas: `packages/contracts/src/documents.ts`.
+- `GET /` `?limit=1..50 (default 20)&cursor=<opaque>` → `{ documents, nextCursor, usage: { documentCount, documentLimit, storedBytes, storedBytesLimit } }`, newest first (keyset on created_at, id). Metadata only.
+- `POST /` multipart/form-data with exactly one part `file` (and optional `title`) → 202 `{ document }`. Errors: 413 `FILE_TOO_LARGE`, 415 `UNSUPPORTED_MEDIA_TYPE`, 422 `INVALID_PDF` / `ENCRYPTED_PDF` / `TOO_MANY_PAGES`, 409 `QUOTA_EXCEEDED`, 400 `VALIDATION_ERROR`.
+- `GET /:id` → `{ document }`. `document.status` ∈ processing, failed, ready, replacing, replace_failed; `activeVersion` / `pendingVersion` carry version number, filename, size, page count, status, `errorCode` (INVALID_PDF, ENCRYPTED_PDF, TOO_MANY_PAGES, UNSUPPORTED_PDF, PROCESSING_TIMEOUT, PROVIDER_UNAVAILABLE, PROCESSING_FAILED) and extraction `warnings` (NO_TEXT_PAGE, LOW_TEXT_PAGE, MULTI_COLUMN_LAYOUT, TABLE_RECONSTRUCTED, UNREADABLE_PAGE).
+- `GET /:id/preview[?versionId=]` → the active version's original bytes, `application/pdf`, `Content-Disposition: inline`, `X-Document-Version`, no-store. 409 `VERSION_CONFLICT` if there is no ready version or `versionId` is no longer active.
+- `POST /:id/versions` (multipart, same rules) → 202; 409 `VERSION_CONFLICT` while another version is pending.
+- `POST /:id/retry` → 202 for a failed pending version (attempts reset); otherwise 409.
+- `DELETE /:id/pending` → 204; removes the whole document if it never became ready; 409 if nothing is pending.
+- `DELETE /:id` → 204, hard delete including dependent conversations.
+- Limits (env, defaults): `DOC_MAX_BYTES` 25 MiB, `DOC_MAX_PAGES` 300, `DOC_MAX_PER_ACCOUNT` 20, `DOC_MAX_ACCOUNT_BYTES` 250 MiB including pending and failed versions; one pending version per document. Quotas are enforced under the owner lifecycle lock.
+- New error codes: `UNSUPPORTED_MEDIA_TYPE`, `INVALID_PDF`, `ENCRYPTED_PDF`, `TOO_MANY_PAGES`, `QUOTA_EXCEEDED`.
+- Upload admission (review fix): per-user limit of `DOC_UPLOADS_PER_USER` uploads per 15 minutes (429 `RATE_LIMITED`); at most `DOC_UPLOAD_CONCURRENCY` uploads buffered/validated per API process (503 `SERVICE_UNAVAILABLE`, `Retry-After: 5`); quota and pending-version checks run before the PDF inspection (and again under the lock); at most `PDF_INSPECT_CONCURRENCY` inspections at once. An inspection that fails for infrastructure reasons (thread start failure/crash/timeout) returns 503; a file that exhausts the parsing thread's heap cap is rejected with 422 `INVALID_PDF`.
+- List cursors carry `created_at` at microsecond precision, so documents created within the same millisecond are never skipped.
+- Preview `filename*` is RFC 5987 encoded (including `'`, `(`, `)`, `*`).
+- Upload deadlines (Phase 4 finalization): an upload that sends no bytes for `DOC_UPLOAD_IDLE_TIMEOUT_MS` (30 s) or has not finished within `DOC_UPLOAD_DEADLINE_MS` (5 min) gets 408 `REQUEST_TIMEOUT` and its connection is closed; its upload slot is released, as on success, rejection, or client disconnect. Node's own request timeout is set above the deadline.

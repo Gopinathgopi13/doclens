@@ -146,4 +146,73 @@ describe('proxyToApi', () => {
 
     expect(consoleError).not.toHaveBeenCalled();
   });
+
+  it('streams multipart uploads upstream and binary PDF responses back unchanged', async () => {
+    const pdf = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.from([0, 255, 1, 254, 10, 13])]);
+    let forwardedBody: ArrayBuffer | undefined;
+    let forwardedType: string | null = null;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      forwardedType = new Headers(init?.headers).get('content-type');
+      forwardedBody = await new Response(init?.body).arrayBuffer();
+      return new Response(pdf, {
+        status: 200,
+        headers: {
+          'content-type': 'application/pdf',
+          'content-disposition': 'inline; filename="a.pdf"',
+          'content-length': String(pdf.length),
+        },
+      });
+    });
+    const form = new FormData();
+    form.append('file', new Blob([pdf], { type: 'application/pdf' }), 'a.pdf');
+    const request = new Request('http://web/api/v1/documents', { method: 'POST', body: form });
+
+    const response = await proxyToApi(request, { apiBaseUrl: API, timeoutMs: 1_000, fetchImpl });
+
+    expect(forwardedType).toMatch(/^multipart\/form-data; boundary=/);
+    expect(Buffer.from(forwardedBody ?? new ArrayBuffer(0)).includes(pdf)).toBe(true);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toBe('inline; filename="a.pdf"');
+    expect(Buffer.compare(Buffer.from(await response.arrayBuffer()), pdf)).toBe(0);
+  });
+
+  it('does not time out while a slow upload body is still being forwarded', async () => {
+    const encoder = new TextEncoder();
+    let sentChunks = 0;
+    const slowBody = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        sentChunks += 1;
+        if (sentChunks > 6) controller.close();
+        else controller.enqueue(encoder.encode('chunk'));
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      await new Response(init?.body).arrayBuffer(); // ~90 ms of upload, longer than the timeout
+      return new Response('{}', { status: 202 });
+    });
+    const request = new Request('http://web/api/v1/documents', {
+      method: 'POST',
+      body: slowBody,
+      duplex: 'half',
+    } as RequestInit & { duplex: 'half' });
+
+    const response = await proxyToApi(request, { apiBaseUrl: API, timeoutMs: 40, fetchImpl });
+    expect(response.status).toBe(202);
+  });
+
+  it('still times out when the API is slow after the body was fully sent', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      await new Response(init?.body).arrayBuffer();
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason as Error);
+        });
+      });
+    });
+    const request = new Request('http://web/api/v1/documents', { method: 'POST', body: 'small' });
+    const response = await proxyToApi(request, { apiBaseUrl: API, timeoutMs: 20, fetchImpl });
+    expect(response.status).toBe(504);
+  });
 });

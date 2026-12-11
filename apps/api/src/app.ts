@@ -7,6 +7,8 @@ import { serializeError, type Logger } from './infrastructure/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requireAllowedOrigin } from './middleware/origin-check.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import { documentsRouter } from './modules/documents/documents.routes.js';
+import type { DocumentsService } from './modules/documents/documents.service.js';
 import type { AuthService } from './modules/auth/auth.service.js';
 import type { AuthRateLimitConfig } from './modules/auth/rate-limit.js';
 import type { SessionCookieConfig } from './modules/auth/session-cookie.js';
@@ -18,11 +20,17 @@ export interface AppConfig {
   trustProxyHops: number;
   sessionCookie: SessionCookieConfig;
   authRateLimit: AuthRateLimitConfig;
+  maxUploadBytes: number;
+  uploadIdleTimeoutMs: number;
+  uploadDeadlineMs: number;
+  uploadConcurrency: number;
+  uploadsPerUserPerWindow: number;
 }
 
 export interface AppDependencies extends HealthDependencies {
   logger: Logger;
   authService: AuthService;
+  documentsService: DocumentsService;
   config: AppConfig;
 }
 
@@ -81,6 +89,20 @@ export function createApp(deps: AppDependencies): Express {
       service: deps.authService,
       cookie: config.sessionCookie,
       rateLimit: config.authRateLimit,
+    }),
+  );
+
+  app.use(
+    `${API_BASE_PATH}/documents`,
+    documentsRouter({
+      service: deps.documentsService,
+      auth: deps.authService,
+      cookie: config.sessionCookie,
+      maxUploadBytes: config.maxUploadBytes,
+      uploadIdleTimeoutMs: config.uploadIdleTimeoutMs,
+      uploadDeadlineMs: config.uploadDeadlineMs,
+      uploadConcurrency: config.uploadConcurrency,
+      uploadsPerUserPerWindow: config.uploadsPerUserPerWindow,
     }),
   );
 
