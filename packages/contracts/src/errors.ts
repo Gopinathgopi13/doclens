@@ -20,6 +20,8 @@ export const errorCodeSchema = z.enum([
   'TOO_MANY_PAGES',
   'UNSUPPORTED_PDF',
   'QUOTA_EXCEEDED',
+  /** Same Idempotency-Key is still being processed. */
+  'REQUEST_IN_PROGRESS',
   'RATE_LIMITED',
   'PROVIDER_UNAVAILABLE',
   'SERVICE_UNAVAILABLE',

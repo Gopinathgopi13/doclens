@@ -7,6 +7,11 @@ import { serializeError, type Logger } from './infrastructure/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/error-handler.js';
 import { requireAllowedOrigin } from './middleware/origin-check.js';
 import { authRouter } from './modules/auth/auth.routes.js';
+import {
+  conversationsRouter,
+  type ChatLimits,
+} from './modules/conversations/conversations.routes.js';
+import type { ConversationsService } from './modules/conversations/conversations.service.js';
 import { documentsRouter } from './modules/documents/documents.routes.js';
 import type { DocumentsService } from './modules/documents/documents.service.js';
 import type { AuthService } from './modules/auth/auth.service.js';
@@ -25,12 +30,14 @@ export interface AppConfig {
   uploadDeadlineMs: number;
   uploadConcurrency: number;
   uploadsPerUserPerWindow: number;
+  chat: ChatLimits;
 }
 
 export interface AppDependencies extends HealthDependencies {
   logger: Logger;
   authService: AuthService;
   documentsService: DocumentsService;
+  conversationsService: ConversationsService;
   config: AppConfig;
 }
 
@@ -103,6 +110,16 @@ export function createApp(deps: AppDependencies): Express {
       uploadDeadlineMs: config.uploadDeadlineMs,
       uploadConcurrency: config.uploadConcurrency,
       uploadsPerUserPerWindow: config.uploadsPerUserPerWindow,
+    }),
+  );
+
+  app.use(
+    `${API_BASE_PATH}/conversations`,
+    conversationsRouter({
+      service: deps.conversationsService,
+      auth: deps.authService,
+      cookie: config.sessionCookie,
+      chat: config.chat,
     }),
   );
 

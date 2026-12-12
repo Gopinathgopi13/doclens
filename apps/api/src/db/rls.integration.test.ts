@@ -20,6 +20,7 @@ const OWNED_TABLES = [
   'messages',
   'message_sources',
   'message_citations',
+  'chat_requests',
 ] as const;
 
 /** PostgreSQL error code for insufficient privilege / RLS violations. */

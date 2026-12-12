@@ -182,7 +182,7 @@ describe('composite ownership foreign keys (checked even without RLS)', () => {
     const other = await createOwnedGraph(admin, owner);
     await expect(
       admin.query(
-        'INSERT INTO message_citations (owner_id, message_id, chunk_id, ordinal) VALUES ($1, $2, $3, 2)',
+        "INSERT INTO message_citations (owner_id, message_id, chunk_id, ordinal, quote) VALUES ($1, $2, $3, 2, 'x')",
         [owner, graph.messageId, other.chunkId],
       ),
     ).rejects.toMatchObject({ code: FOREIGN_KEY_VIOLATION });
@@ -308,7 +308,7 @@ describe('database roles and privileges', () => {
       `SELECT relname, relrowsecurity AS rls, relforcerowsecurity AS forced FROM pg_class
        WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname <> '_prisma_migrations'`,
     );
-    expect(rows.length).toBe(11);
+    expect(rows.length).toBe(12);
     expect(rows.filter((r) => !r.rls || !r.forced)).toEqual([]);
   });
 

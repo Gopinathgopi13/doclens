@@ -1,22 +1,31 @@
-# TEST-ONLY override: points the worker at a deterministic, OpenAI-compatible embedding stub so
-# the full upload → ready pipeline can be verified without a real API key or network access.
+# TEST-ONLY override: points the API and worker at a deterministic, OpenAI-compatible stub so
+# the full upload → ready → answer pipeline can be verified without a real API key or network.
 # Never use for real documents.
 #   docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
 services:
-  embedding-stub:
+  openai-stub:
     image: node:26.15.0-alpine
-    command: ['node', '/stub/embedding-stub.mts']
+    command: ['node', '/stub/openai-stub.mts']
     environment:
       STUB_DELAY_MS: ${STUB_DELAY_MS:-0}
     volumes:
-      - ./tests/e2e/embedding-stub.mts:/stub/embedding-stub.mts:ro
+      - ./tests/e2e/openai-stub.mts:/stub/openai-stub.mts:ro
 
   worker:
     environment:
       OPENAI_API_KEY: test-only-stub-key
-      OPENAI_BASE_URL: http://embedding-stub:8080/v1
+      OPENAI_BASE_URL: http://openai-stub:8080/v1
       # Plain HTTP is refused in production unless explicitly allowed (test stub only).
       OPENAI_ALLOW_INSECURE_BASE_URL: 'true'
       WORKER_POLL_INTERVAL_MS: 500
     depends_on:
-      embedding-stub: { condition: service_started }
+      openai-stub: { condition: service_started }
+
+  api:
+    environment:
+      OPENAI_API_KEY: test-only-stub-key
+      OPENAI_BASE_URL: http://openai-stub:8080/v1
+      OPENAI_ALLOW_INSECURE_BASE_URL: 'true'
+      GENERATION_MODEL: test-stub-model
+    depends_on:
+      openai-stub: { condition: service_started }

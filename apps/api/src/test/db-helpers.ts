@@ -103,7 +103,7 @@ export async function createOwnedGraph(admin: pg.Pool, ownerId: string): Promise
     [ownerId, conversationId, documentId],
   );
   const messageId = await one(
-    "INSERT INTO messages (owner_id, conversation_id, role, content) VALUES ($1, $2, 'assistant', 'Covered [1].') RETURNING id",
+    "INSERT INTO messages (owner_id, conversation_id, role, answer_status, content) VALUES ($1, $2, 'assistant', 'answered', 'Covered [1].') RETURNING id",
     [ownerId, conversationId],
   );
   await admin.query(
@@ -111,8 +111,13 @@ export async function createOwnedGraph(admin: pg.Pool, ownerId: string): Promise
     [ownerId, messageId, versionId, chunkId],
   );
   await admin.query(
-    'INSERT INTO message_citations (owner_id, message_id, chunk_id, ordinal) VALUES ($1, $2, $3, 1)',
+    "INSERT INTO message_citations (owner_id, message_id, chunk_id, ordinal, quote) VALUES ($1, $2, $3, 1, 'Inpatient expenses are covered')",
     [ownerId, messageId, chunkId],
+  );
+  await admin.query(
+    `INSERT INTO chat_requests (owner_id, idempotency_key, conversation_id, request_hash, status, assistant_message_id)
+     VALUES ($1, gen_random_uuid(), $2, $3, 'completed', $4)`,
+    [ownerId, conversationId, randomBytes(32), messageId],
   );
   return { documentId, versionId, chunkId, conversationId, messageId };
 }

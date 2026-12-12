@@ -181,9 +181,10 @@ model Conversation {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  owner     User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
-  documents ConversationDocument[]
-  messages  Message[]
+  owner        User                   @relation(fields: [ownerId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  documents    ConversationDocument[]
+  messages     Message[]
+  chatRequests ChatRequest[]
 
   @@unique([id, ownerId])
   @@index([ownerId, updatedAt(sort: Desc)])
@@ -212,11 +213,14 @@ model Message {
   conversationId String      @map("conversation_id") @db.Uuid
   role           MessageRole
   content        String
+  /// Assistant messages only: answered or insufficient_evidence (CHECK in SQL).
+  answerStatus   String?     @map("answer_status")
   createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
 
   conversation Conversation      @relation(fields: [conversationId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
   sources      MessageSource[]
   citations    MessageCitation[]
+  chatRequests ChatRequest[]
 
   @@unique([id, ownerId])
   @@index([conversationId, createdAt])
@@ -248,10 +252,35 @@ model MessageCitation {
   messageId String @map("message_id") @db.Uuid
   chunkId   String @map("chunk_id") @db.Uuid
   ordinal   Int
+  /// Exact supporting excerpt, validated server-side as a substring of the chunk text.
+  quote     String
 
   message Message       @relation(fields: [messageId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
   source  MessageSource @relation(fields: [messageId, chunkId], references: [messageId, chunkId], onDelete: Cascade, onUpdate: NoAction)
 
   @@id([messageId, ordinal])
   @@map("message_citations")
+}
+
+/// Idempotency record for POST /conversations/:id/messages (Idempotency-Key header). Pending
+/// while an answer is being produced; completed rows point at the stored assistant message.
+model ChatRequest {
+  ownerId            String   @map("owner_id") @db.Uuid
+  idempotencyKey     String   @map("idempotency_key") @db.Uuid
+  conversationId     String   @map("conversation_id") @db.Uuid
+  /// SHA-256 of the normalized request, so a reused key with a different body is rejected.
+  requestHash        Bytes    @map("request_hash")
+  status             String
+  assistantMessageId String?  @map("assistant_message_id") @db.Uuid
+  /// Rotated on every (re)claim; only the current claimant may complete or release the record.
+  claimToken         String   @default(dbgenerated("gen_random_uuid()")) @map("claim_token") @db.Uuid
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  conversation     Conversation @relation(fields: [conversationId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+  assistantMessage Message?     @relation(fields: [assistantMessageId, ownerId], references: [id, ownerId], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([ownerId, idempotencyKey])
+  @@index([conversationId])
+  @@map("chat_requests")
 }

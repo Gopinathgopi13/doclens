@@ -1,6 +1,6 @@
-import { decode, encode as encodeWithOptions } from 'gpt-tokenizer/encoding/cl100k_base';
 import type { ExtractedPage } from './pdf/extract.js';
 import { sanitizeExtractedText } from './text.js';
+import { countTokens, decodeTokens as decode, encodeTokens as encode } from './tokens.js';
 
 /**
  * Token-aware chunking with cl100k_base, the tokenizer of text-embedding-3-*.
@@ -13,13 +13,6 @@ import { sanitizeExtractedText } from './text.js';
  *   tokens taken from the end of the previous chunk.
  * - Output is a pure function of the input: same document, same chunks and ordinals.
  */
-/**
- * Document text is untrusted: strings such as "<|endoftext|>" must be counted as ordinary text
- * (as the embeddings API does), not rejected or treated as control tokens.
- */
-const PLAIN_TEXT = { disallowedSpecial: new Set<string>() };
-const encode = (text: string) => encodeWithOptions(text, PLAIN_TEXT);
-
 export interface ChunkingOptions {
   targetTokens: number;
   overlapTokens: number;
@@ -48,8 +41,6 @@ interface Unit {
   kind: 'paragraph' | 'table';
   header?: string[];
 }
-
-const countTokens = (text: string) => encode(text).length;
 
 const sentenceSegmenter = new Intl.Segmenter('en', { granularity: 'sentence' });
 

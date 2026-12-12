@@ -17,7 +17,7 @@ export default defineConfig({
         test: {
           name: 'unit',
           include: ['src/**/*.test.ts'],
-          exclude: ['src/**/*.integration.test.ts'],
+          exclude: ['src/**/*.integration.test.ts', 'src/**/*.live.test.ts'],
         },
       },
       {
@@ -30,6 +30,18 @@ export default defineConfig({
           // Files share one freshly migrated database.
           fileParallelism: false,
           testTimeout: 30_000,
+          hookTimeout: 120_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          // Opt-in live provider evaluation (needs OPENAI_API_KEY and GENERATION_MODEL).
+          name: 'eval-live',
+          include: ['src/**/*.live.test.ts'],
+          globalSetup: ['src/test/integration-global-setup.ts'],
+          fileParallelism: false,
+          testTimeout: 180_000,
           hookTimeout: 120_000,
         },
       },

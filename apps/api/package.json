@@ -17,7 +17,8 @@
     "test": "vitest run --project unit",
     "generate": "prisma generate",
     "test:integration": "prisma generate && vitest run --project integration",
-    "db:migrate": "prisma migrate deploy && tsx --conditions=source --env-file-if-exists=../../.env src/db/provision-roles.ts"
+    "db:migrate": "prisma migrate deploy && tsx --conditions=source --env-file-if-exists=../../.env src/db/provision-roles.ts",
+    "eval:live": "prisma generate && vitest run --project eval-live"
   },
   "dependencies": {
     "@doclens/contracts": "0.0.0",

@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { z } from 'zod';
+import { parseRetryAfterMs } from '../../../lib/retry-after.js';
 import { backoffDelayMs } from '../backoff.js';
 import { EmbeddingProviderError, validateEmbeddings, type EmbeddingProvider } from './provider.js';
 
@@ -23,13 +24,6 @@ const responseSchema = z.object({
 });
 
 const TRANSIENT_STATUS = new Set([408, 409, 429, 500, 502, 503, 504]);
-
-function retryAfterMs(response: Response): number | undefined {
-  const value = response.headers.get('retry-after');
-  if (value === null) return undefined;
-  const seconds = Number(value);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, 60_000) : undefined;
-}
 
 /**
  * OpenAI embeddings over plain HTTPS (no SDK). Each request is bounded by a timeout; transient
@@ -73,7 +67,9 @@ export function createOpenAIEmbeddingProvider(options: OpenAIEmbeddingOptions): 
         TRANSIENT_STATUS.has(response.status),
         response.status,
       );
-      throw Object.assign(error, { retryAfterMs: retryAfterMs(response) });
+      throw Object.assign(error, {
+        retryAfterMs: parseRetryAfterMs(response.headers.get('retry-after'), 60_000),
+      });
     }
     const parsed = responseSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new EmbeddingProviderError('Embedding response is malformed', false);

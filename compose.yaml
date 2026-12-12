@@ -53,6 +53,13 @@ services:
       DOC_MAX_PAGES: ${DOC_MAX_PAGES:-300}
       DOC_MAX_PER_ACCOUNT: ${DOC_MAX_PER_ACCOUNT:-20}
       DOC_MAX_ACCOUNT_BYTES: ${DOC_MAX_ACCOUNT_BYTES:-262144000}
+      # Question answering (needs both). Questions and document excerpts are sent to this
+      # provider (see README "External processing").
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      GENERATION_MODEL: ${GENERATION_MODEL:-}
+      CHAT_DEADLINE_MS: ${CHAT_DEADLINE_MS:-60000}
     depends_on:
       migrate: { condition: service_completed_successfully }
     healthcheck:
@@ -98,6 +105,8 @@ services:
     image: doclens-web:local
     environment:
       API_INTERNAL_URL: http://api:4000
+      # Must exceed CHAT_DEADLINE_MS + 30 s commit lock wait (the API's worst case per answer).
+      API_PROXY_TIMEOUT_MS: ${API_PROXY_TIMEOUT_MS:-120000}
     ports:
       - '127.0.0.1:${WEB_PORT:-3000}:3000'
     depends_on:

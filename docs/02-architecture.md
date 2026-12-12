@@ -55,5 +55,22 @@ One web container, API container, worker container, database container and a one
 - Libraries: `pdfjs-dist` 6.5 (legacy Node build; PDF.js 6 no longer evaluates document code, so the former `isEvalSupported` switch no longer exists), `gpt-tokenizer` (cl100k_base, the tokenizer of text-embedding-3-*), `busboy` for streaming multipart parsing. The OpenAI provider uses plain `fetch` rather than the SDK.
 - PDF parsing (upload-time inspection in the API and full extraction in the worker) runs in a `worker_threads` thread with a V8 heap cap and a hard timeout, so a hostile or pathological PDF cannot block the event loop or exhaust process memory.
 - The worker container runs the same image with `node dist/workers/ingestion-worker.js`; concurrency 2 by default. Without `OPENAI_API_KEY` it starts but claims nothing, so a fresh Compose stack still boots without secrets.
-- `compose.e2e.yaml` + `tests/e2e/embedding-stub.mts` provide a deterministic, OpenAI-compatible embedding stub for end-to-end checks (CI and local). It is test-only and not part of `compose.yaml`.
+- `compose.e2e.yaml` (service `openai-stub`) + `tests/e2e/openai-stub.mts` (both named `embedding-stub` in Phase 4) provide a deterministic, OpenAI-compatible stub for end-to-end checks (CI and local): embeddings, and since Phase 5 a naive extractive `/v1/chat/completions`. It is test-only and not part of `compose.yaml`.
 - API container memory limit raised to 1 GiB: uploads are buffered (≤ 25 MiB each) and the driver hex-encodes `bytea`. Storing PDFs in PostgreSQL remains the MVP trade-off from Phase 1.
+
+## Phase 5 amendments (RAG and conversations)
+- New API modules: `rag` (retrieval, fusion, evidence/prompt construction, generation provider, citation validation, orchestration) and `conversations` (HTTP, service, repository). The API now calls the embedding provider (query embeddings) and the generation provider; both use plain `fetch` with timeouts and bounded retries. No SDKs, no tools/function calling.
+- Generation: OpenAI Chat Completions with strict JSON-schema structured output and temperature 0. The model is explicitly configured (`GENERATION_MODEL`); without it or `OPENAI_API_KEY`, asking returns 503 quickly. Answers are returned complete after validation; no token streaming.
+- Timeouts are layered: provider calls 10 s (query embedding) / 25 s (generation, one transient retry) < `CHAT_DEADLINE_MS` 60 s (whole answer, enforced with an AbortSignal) < web proxy `API_PROXY_TIMEOUT_MS` 120 s (measured after the request body is forwarded); the API's worst case per answer is the 60 s deadline plus up to 30 s of commit lock wait. The two settings live in different services, so their ordering is documented, not validated.
+- The e2e stub (`tests/e2e/openai-stub.mts`, test-only) also serves `/v1/chat/completions` with a naive extractive answer so the full upload → answer path can be checked in Compose/CI.
+
+### Request deadlines across services (Phase 5)
+| Path | Bound | Where |
+|---|---|---|
+| Browser → web proxy → API, any request | Proxy waits at most `API_PROXY_TIMEOUT_MS` (120 s) for API response headers, counted from when the request body has been fully forwarded; a slow body transfer is never cut off by it | `apps/web/src/lib/api-proxy.ts` |
+| Upload body | Idle 30 s (`DOC_UPLOAD_IDLE_TIMEOUT_MS`), absolute 5 min (`DOC_UPLOAD_DEADLINE_MS`) → 408; Node request timeout = deadline + 60 s | API |
+| Upload validation | PDF inspection thread 15 s; upload DB transaction 30 s | API |
+| Question → answer | Whole answer `CHAT_DEADLINE_MS` (60 s) → 504: query embedding 10 s (+1 retry), retrieval transaction 10 s, generation 25 s per call (+1 transient retry, +1 validation retry), all cancelled on client disconnect | API |
+| Answer commit | Transaction up to 30 s (may wait for the owner lock behind a publication) → 503 on timeout | API |
+| Worst case per answer | ≈ 60 s + 30 s = 90 s < 120 s proxy timeout | Documented ordering (different services, not machine-validated) |
+| Ingestion job | Job 10 min, extraction thread 120 s, embedding requests 30 s (+3 retries), publish transaction 120 s, lease 60 s renewed every 20 s | Worker |

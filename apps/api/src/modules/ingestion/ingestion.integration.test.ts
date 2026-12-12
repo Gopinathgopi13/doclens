@@ -388,7 +388,7 @@ describe('replacement', () => {
       [owner, conversationId, v1.id],
     );
     const { rows: msg } = await admin.query<{ id: string }>(
-      "INSERT INTO messages (owner_id, conversation_id, role, content) VALUES ($1, $2, 'assistant', 'old answer') RETURNING id",
+      "INSERT INTO messages (owner_id, conversation_id, role, answer_status, content) VALUES ($1, $2, 'assistant', 'answered', 'old answer') RETURNING id",
       [owner, conversationId],
     );
     await admin.query(

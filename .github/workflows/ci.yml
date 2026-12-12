@@ -59,7 +59,7 @@ jobs:
             printf '%s=%s\n' "$name" "$(openssl rand -hex 24)"
           done > .env
       - run: docker compose config --quiet
-      # compose.e2e.yaml adds a test-only embedding stub so ingestion can run without a key.
+      # compose.e2e.yaml adds a test-only OpenAI-compatible stub (embeddings + chat) so ingestion and answering run without a key.
       - run: docker compose -f compose.yaml -f compose.e2e.yaml up --build --detach --wait --wait-timeout 300
       - name: Readiness through the web proxy
         run: curl --fail --silent --show-error http://127.0.0.1:3000/api/v1/health/ready
@@ -79,6 +79,8 @@ jobs:
           curl --fail -sS -b "$jar" http://127.0.0.1:3000/api/v1/auth/me
       - name: Upload → ready → preview → replace → delete through the web proxy
         run: tests/e2e/upload-smoke.sh tests/e2e/fixtures/policy.pdf
+      - name: Upload → grounded answer with citation through the web proxy
+        run: tests/e2e/ask-smoke.sh tests/e2e/fixtures/policy.pdf
       - name: Oversized uploads return 413 through the web proxy
         run: tests/e2e/oversize-check.sh 10
       - name: Service logs

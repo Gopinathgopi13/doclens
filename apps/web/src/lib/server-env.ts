@@ -4,7 +4,12 @@ import { z } from 'zod';
 const serverEnvSchema = z.object({
   /** Private-network URL of the Express API. Never exposed to the browser bundle. */
   API_INTERNAL_URL: z.url({ protocol: /^https?$/ }),
-  API_PROXY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(30_000),
+  /**
+   * Bound on the API's response time once the request body has been forwarded. Must exceed the
+   * API's worst case for one answer: CHAT_DEADLINE_MS (60 s) plus the commit transaction's
+   * lock wait (up to 30 s), i.e. 90 s by default; 120 s leaves a margin.
+   */
+  API_PROXY_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(300_000).default(120_000),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

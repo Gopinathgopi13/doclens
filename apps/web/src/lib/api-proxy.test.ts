@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { errorResponseSchema } from '@doclens/contracts';
 import { buildUpstreamUrl, proxyToApi, resolveRequestId } from './api-proxy';
@@ -35,8 +36,15 @@ describe('resolveRequestId', () => {
 describe('proxyToApi', () => {
   it('forwards only allowlisted headers plus a request id', async () => {
     const fetchImpl = fakeFetch(new Response('{}', { status: 200 }));
+    const idempotencyKey = randomUUID();
     const request = new Request('http://web/api/v1/health/live', {
-      headers: { cookie: 'sid=1', 'x-internal-secret': 'nope', 'x-request-id': 'req-1' },
+      headers: {
+        cookie: 'sid=1',
+        'x-internal-secret': 'nope',
+        'x-request-id': 'req-1',
+        // Generated at runtime: a literal UUID next to "key" trips secret scanners.
+        'idempotency-key': idempotencyKey,
+      },
     });
 
     await proxyToApi(request, { apiBaseUrl: API, timeoutMs: 1_000, fetchImpl });
@@ -46,6 +54,7 @@ describe('proxyToApi', () => {
     expect(sent.get('cookie')).toBe('sid=1');
     expect(sent.get('x-request-id')).toBe('req-1');
     expect(sent.has('x-internal-secret')).toBe(false);
+    expect(sent.get('idempotency-key')).toBe(idempotencyKey);
   });
 
   it('preserves multiple set-cookie headers and drops hop-by-hop headers', async () => {

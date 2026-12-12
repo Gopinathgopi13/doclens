@@ -85,7 +85,28 @@ const baseEnvSchema = z.object({
 
 export const apiEnvSchema = baseEnvSchema
   .extend(documentLimitsSchema.shape)
+  .extend(providerEnvShape)
   .extend({
+    /** Required for question answering; without it (or a key) asking returns 503. */
+    GENERATION_MODEL: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(1).optional()),
+    GENERATION_TIMEOUT_MS: int(1_000, 120_000, 25_000),
+    GENERATION_MAX_RETRIES: int(0, 3, 1),
+    GENERATION_MAX_OUTPUT_TOKENS: int(100, 4_000, 900),
+    /** 0 by default; "omit" for models that only accept their default temperature. */
+    GENERATION_TEMPERATURE: z
+      .union([z.literal('omit'), z.coerce.number().min(0).max(2)])
+      .default(0),
+    QUERY_EMBEDDING_TIMEOUT_MS: int(1_000, 60_000, 10_000),
+    /** Hard bound on producing one answer; the web proxy timeout must exceed it. */
+    CHAT_DEADLINE_MS: int(5_000, 300_000, 60_000),
+    CHAT_CONCURRENCY: int(1, 64, 4),
+    /** Questions per user per 15 minutes. */
+    CHAT_REQUESTS_PER_USER: int(1, 10_000, 60),
+    /** Earlier user questions (never answers) passed to the model to interpret follow-ups. */
+    CHAT_HISTORY_QUESTIONS: int(0, 20, 4),
+    RAG_CANDIDATES_PER_LIST: int(1, 100, 20),
+    RAG_MAX_EVIDENCE_CHUNKS: int(1, 20, 8),
+    RAG_MAX_EVIDENCE_TOKENS: int(500, 30_000, 6_000),
     PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
     /** Restricted runtime role (doclens_app). Never the migration/superuser role. */
     DATABASE_URL: postgresUrl,
@@ -122,7 +143,8 @@ export const apiEnvSchema = baseEnvSchema
         message: 'must use https in production',
       });
     }
-  });
+  })
+  .superRefine(checkProviderUrl);
 
 export const workerEnvSchema = baseEnvSchema
   .extend(documentLimitsSchema.shape)

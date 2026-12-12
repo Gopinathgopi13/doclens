@@ -1,6 +1,7 @@
 import { createApp, type AppConfig, type AppDependencies } from '../app.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { createAuthService } from '../modules/auth/auth.service.js';
+import type { ConversationsService } from '../modules/conversations/conversations.service.js';
 import type { DocumentsService } from '../modules/documents/documents.service.js';
 import { testConfig } from './app-helpers.js';
 import { createFakeAuthRepository } from './fake-auth.js';
@@ -18,6 +19,16 @@ const unavailableDocumentsService: DocumentsService = {
   preview: unavailable,
 };
 
+const unavailableConversationsService: ConversationsService = {
+  list: unavailable,
+  create: unavailable,
+  messages: unavailable,
+  get: unavailable,
+  remove: unavailable,
+  ask: unavailable,
+  replay: unavailable,
+};
+
 /** App with an in-memory auth repository: no database needed. */
 export function buildUnitApp(
   overrides: Partial<Omit<AppDependencies, 'config'>> = {},
@@ -31,6 +42,7 @@ export function buildUnitApp(
     authService: createAuthService({ repository: fake.repository, sessionTtlSeconds: 3_600 }),
     // Document routes are exercised by integration tests against PostgreSQL.
     documentsService: unavailableDocumentsService,
+    conversationsService: unavailableConversationsService,
     config: testConfig(config),
     ...overrides,
   });

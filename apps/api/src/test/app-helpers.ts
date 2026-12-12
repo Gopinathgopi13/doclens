@@ -2,7 +2,9 @@ import { Writable } from 'node:stream';
 import type pg from 'pg';
 import { createApp, type AppConfig } from '../app.js';
 import { checkDatabase } from '../db/pool.js';
-import { createPrismaClient } from '../db/prisma.js';
+import { createPrismaClient, type PrismaClient } from '../db/prisma.js';
+import { createConversationsService } from '../modules/conversations/conversations.service.js';
+import type { RagDeps } from '../modules/rag/answer.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { createAuthRepository } from '../modules/auth/auth.repository.js';
 import { createAuthService } from '../modules/auth/auth.service.js';
@@ -22,6 +24,8 @@ export const TEST_LIMITS: DocumentLimits = {
 };
 
 export const WEB_ORIGIN = 'http://localhost:3000';
+/** Model name recorded by the test-only deterministic embedding provider. */
+export const TEST_EMBEDDING_MODEL = 'test-deterministic-embedding';
 
 export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -34,6 +38,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     uploadDeadlineMs: 120_000,
     uploadConcurrency: 16,
     uploadsPerUserPerWindow: 1_000,
+    chat: { deadlineMs: 30_000, concurrency: 16, perUserPerWindow: 1_000 },
     ...overrides,
   };
 }
@@ -45,6 +50,8 @@ export function buildIntegrationApp(
   limits: DocumentLimits = TEST_LIMITS,
   inspectPdf: InspectPdf = (bytes) =>
     inspectPdfIsolated(bytes, { maxPages: limits.maxPages, timeoutMs: 15_000, memoryMb: 256 }),
+  /** Builds RAG dependencies on the app's Prisma client; omitted means "not configured". */
+  rag?: (prisma: PrismaClient) => RagDeps,
 ) {
   const logLines: string[] = [];
   const logStream = new Writable({
@@ -54,8 +61,9 @@ export function buildIntegrationApp(
     },
   });
   const prisma = createPrismaClient(appPool);
+  const logger = createLogger({ level: 'info', service: 'api' }, logStream);
   const app = createApp({
-    logger: createLogger({ level: 'info', service: 'api' }, logStream),
+    logger,
     checkDatabase: () => checkDatabase(appPool),
     isShuttingDown: () => false,
     authService: createAuthService({
@@ -66,6 +74,14 @@ export function buildIntegrationApp(
       prisma,
       limits,
       inspectPdf,
+    }),
+    conversationsService: createConversationsService({
+      prisma,
+      rag: rag ? rag(prisma) : null,
+      embeddingModel: TEST_EMBEDDING_MODEL,
+      historyQuestions: 4,
+      staleRequestMs: 60_000,
+      logger,
     }),
     config: testConfig({ maxUploadBytes: limits.maxBytes, ...overrides }),
   });

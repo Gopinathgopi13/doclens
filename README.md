@@ -1,21 +1,22 @@
 # DocLens
 
-Grounded question answering over your own PDF documents. **Status: Phase 4 (document management
-and ingestion).** Accounts, sessions, PDF upload/replace/delete and background ingestion
-(extraction, chunking, embeddings, atomic publication) work end to end through the API.
-Retrieval, question answering and the real UI are not implemented yet; see
-[docs/09-implementation-plan.md](docs/09-implementation-plan.md).
+Grounded question answering over your own PDF documents. **Status: Phase 5 (RAG engine and
+conversations).** Accounts, sessions, PDF upload/replace/delete, background ingestion and grounded
+question answering with server-validated citations work end to end through the API. The real UI
+is not implemented yet; see [docs/09-implementation-plan.md](docs/09-implementation-plan.md).
 
 ## What exists today
 
-| Piece                              | Location                                        | Notes                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| Web (Next.js App Router, Tailwind) | `apps/web`                                      | Minimal page; same-origin proxy at `/api/v1/*` → API; socket-level `X-Forwarded-For` handling                          |
-| API (Express 5)                    | `apps/api/src/server.ts`                        | Health, auth (`/api/v1/auth/*`), Origin-based CSRF check, rate limits, request ids, central errors, redacted JSON logs |
-| Worker                             | `apps/api/src/workers/ingestion-worker.ts`      | Separate container as `doclens_worker`; lifecycle only, no job processing yet                                          |
-| Schema + migrations (Prisma)       | `apps/api/prisma`                               | All tables, pgvector(1536), FTS, composite ownership keys, roles, RLS, auth functions                                  |
-| Shared contracts (Zod)             | `packages/contracts`                            | Error envelope, health and auth schemas                                                                                |
-| Database                           | `compose.yaml` (`pgvector/pgvector:1.0.0-pg18`) | Not published to the host                                                                                              |
+| Piece                              | Location                                                                     | Notes                                                                                                                                                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web (Next.js App Router, Tailwind) | `apps/web`                                                                   | Minimal page; same-origin proxy at `/api/v1/*` → API (streams uploads/PDFs, forwards `Idempotency-Key`); socket-level `X-Forwarded-For` handling                                   |
+| API (Express 5)                    | `apps/api/src/server.ts`                                                     | Health, auth, Origin-based CSRF check, rate limits, request ids, central errors, redacted JSON logs                                                                                |
+| Documents                          | `apps/api/src/modules/documents`                                             | Upload, list, preview, replace, retry, discard, hard delete; quotas, upload deadlines and admission control                                                                        |
+| Ingestion worker                   | `apps/api/src/workers/ingestion-worker.ts`, `apps/api/src/modules/ingestion` | Separate container as `doclens_worker`: leased PostgreSQL job queue, PDF.js extraction in worker threads, token-aware chunking, OpenAI embeddings, fenced atomic publication       |
+| Conversations / RAG                | `apps/api/src/modules/conversations`, `apps/api/src/modules/rag`             | Hybrid retrieval (pgvector + full-text, RRF) over the selected active versions, structured generation, server-side citation validation, lifecycle-safe commit, idempotency, limits |
+| Schema + migrations (Prisma)       | `apps/api/prisma`                                                            | All tables, pgvector(1536), FTS, composite ownership keys, roles, RLS, SECURITY DEFINER auth and queue functions                                                                   |
+| Shared contracts (Zod)             | `packages/contracts`                                                         | Error envelope, health, auth, documents and conversations schemas                                                                                                                  |
+| Database                           | `compose.yaml` (`pgvector/pgvector:1.0.0-pg18`)                              | Not published to the host                                                                                                                                                          |
 
 Architecture and decisions: [docs/02](docs/02-architecture.md), database and roles:
 [docs/03](docs/03-database-design.md), API: [docs/04](docs/04-api-contracts.md), security:
@@ -37,15 +38,21 @@ loopback. The one-off `migrate` service applies migrations as the owner role and
 restricted `doclens_app`/`doclens_worker` logins; API and worker connect only as those roles.
 Stop with `docker compose down` (add `--volumes` to delete the database).
 
-**Embeddings / external processing:** set `OPENAI_API_KEY` in `.env` for the worker to ingest
-documents. Extracted document text is then sent to OpenAI (or the endpoint in `OPENAI_BASE_URL`)
-and is subject to that provider's retention policy. Without a key the stack still starts, but
-uploads stay `processing`. To try the full pipeline without a key, use the test-only stub:
+**AI providers / external processing:** set `OPENAI_API_KEY` (and `GENERATION_MODEL`, a chat
+model with structured-output support) in `.env`. The worker then sends extracted document text to
+OpenAI (or `OPENAI_BASE_URL`) for embeddings, and the API sends questions and up to 8 document
+excerpts per question for answer generation; the provider's retention policy applies. Without a
+key the stack still starts, but uploads stay `processing` and asking returns 503. To try the
+full pipeline without a key, use the test-only stub:
 
 ```sh
 docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
 tests/e2e/upload-smoke.sh tests/e2e/fixtures/policy.pdf   # signup → upload → ready → preview → replace → delete
+tests/e2e/ask-smoke.sh tests/e2e/fixtures/policy.pdf      # upload → grounded answer with citation → replay → delete
 ```
+
+The stub's "model" is a naive keyword matcher for wiring checks only; real answer quality needs
+a real provider (`npm run eval:live -w @doclens/api`).
 
 Try the API through the web proxy (unsafe requests need the `Origin` header):
 
@@ -80,43 +87,48 @@ the web proxy. Logs are JSON; pipe through `npx pino-pretty`.
 
 ## Scripts
 
-| Command                    | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run lint`             | Generates the Prisma client, then ESLint (strict type-checked; Next.js, React hooks and jsx-a11y rules for the web app)                                                                                                                                                                                                                                                                                                                                     |
-| `npm run format:check`     | Prettier                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `npm run typecheck`        | `tsc --noEmit` in every workspace                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `npm test`                 | Unit tests (no database)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `npm run test:integration` | API integration tests against real PostgreSQL + pgvector. By default they start their own throwaway `pgvector/pgvector:1.0.0-pg18` container (needs Docker) and remove it afterwards. To use an existing **disposable** cluster instead, set `TEST_DATABASE_URL` (privileged URL) and `TEST_DATABASE_DISPOSABLE=true`; the tests refuse clusters that contain other databases, because they reset the cluster-wide `doclens_app`/`doclens_worker` passwords |
-| `npm run build`            | Builds contracts, API (incl. Prisma client) and web                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Command                             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run lint`                      | Generates the Prisma client, then ESLint (strict type-checked; Next.js, React hooks and jsx-a11y rules for the web app)                                                                                                                                                                                                                                                                                                                                     |
+| `npm run format:check`              | Prettier                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npm run typecheck`                 | `tsc --noEmit` in every workspace                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `npm test`                          | Unit tests (no database)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `npm run test:integration`          | API integration tests against real PostgreSQL + pgvector. By default they start their own throwaway `pgvector/pgvector:1.0.0-pg18` container (needs Docker) and remove it afterwards. To use an existing **disposable** cluster instead, set `TEST_DATABASE_URL` (privileged URL) and `TEST_DATABASE_DISPOSABLE=true`; the tests refuse clusters that contain other databases, because they reset the cluster-wide `doclens_app`/`doclens_worker` passwords |
+| `npm run eval:live -w @doclens/api` | Opt-in RAG evaluation against real OpenAI with synthetic documents (needs `OPENAI_API_KEY`, `GENERATION_MODEL`; skipped otherwise)                                                                                                                                                                                                                                                                                                                          |
+| `npm run build`                     | Builds contracts, API (incl. Prisma client) and web                                                                                                                                                                                                                                                                                                                                                                                                         |
 
 ## Verification (2026-12-11, Linux, Node 26.13.1, Docker 29.9)
 
-Actually run locally for Phase 4:
+Actually run locally for Phase 5, after a clean `npm ci`:
 
-- `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm run build`: passed.
-- `npm test`: 153 passed (contracts 10, API 127, web 16), including real PDF.js extraction of the
-  synthetic fixtures, chunking and the embedding provider against a mocked `fetch`.
-- `npm run test:integration` (self-provisioned `pgvector/pgvector:1.0.0-pg18` container): 145/145
-  passed (schema, RLS and privileges as the real runtime roles, auth, documents API, worker queue,
-  leases, retries, replacement, deletion races).
-- Fresh `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all services
-  healthy; `tests/e2e/upload-smoke.sh` passed through the web proxy (upload → ready → preview
-  bytes identical → replacement ready → delete → preview 404); `tests/e2e/oversize-check.sh`:
-  oversized uploads return 413 through the proxy (Content-Length and chunked, repeated); a 20 MB
-  upload throttled to ~50 s is not cut off by the proxy's 30 s response timeout; invalid PDF
-  422; foreign Origin 403; worker logs contain no document text; worker exits 0 on SIGTERM.
-- **Not verified:** a live OpenAI embedding call (no API key was available). The OpenAI client
-  was tested only against mocked responses and the OpenAI-compatible stub.
+- `npm run format:check`, `lint`, `typecheck`, `build`; `npm audit` (0 vulnerabilities); Gitleaks
+  on the staged tree and history: all passed.
+- `npm test`: 202 passed (contracts 10, API 176, web 16).
+- `npm run test:integration` (self-provisioned pgvector container): 187/187 passed, including
+  conversations, retrieval scope, citation validation, injection cases, lifecycle races at commit,
+  idempotency, cancellation, deadline, limits and log hygiene.
+- **Mocked RAG evaluation** (real pipeline, heuristic stand-in model): 8/8 cases passed (see
+  `apps/api/reports/rag-eval-mocked.md` after running). This checks retrieval, scope, validation
+  and storage, not answer quality.
+- **Live provider evaluation: not run** (no OpenAI API key available); `npm run eval:live` reports
+  8 skipped.
+- Fresh `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all healthy; no
+  migration secrets in api/worker; `upload-smoke.sh`, `ask-smoke.sh` (grounded answer with a
+  citation to page 2, idempotent replay, dependent conversation removed on document delete) and
+  `oversize-check.sh` passed through the web proxy; no document text in logs; worker exits 0.
+  Without a provider key the stack starts and asking returns 503 immediately.
 
-The GitHub Actions workflow (secret scan; verify incl. integration tests; Compose health, auth
-smoke and upload pipeline) has not run yet; it will on the first push.
+The GitHub Actions workflow has not run yet; it will on the first push.
 
 ## Known limitations
 
 - Rate-limit counters are in memory per API process (see docs/06 Phase 3 amendments).
 - Signup reveals whether an email is registered (409); there is no email verification or
   password reset.
-- No CSP yet (Phase 6). No retrieval, chat or UI yet (Phases 5–6).
+- No CSP and no real UI yet (Phase 6).
+- Citation validation proves that quotes exist in the cited chunks and share words/numbers with
+  each claim; it does not prove entailment. A model can still misread evidence.
+- No live-model evaluation has been run yet; answer quality with a real model is unmeasured.
 - PDF extraction is heuristic: two-cell tables, complex multi-column pages mixed with tables,
   rotated text and scanned pages (no OCR) are not reliably interpreted; warnings say so.
 - PDFs are stored in PostgreSQL and buffered in API memory during upload (MVP trade-off).
