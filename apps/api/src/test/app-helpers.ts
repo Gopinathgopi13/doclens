@@ -62,6 +62,7 @@ export function buildIntegrationApp(
     },
   });
   const prisma = createPrismaClient(appPool);
+  const ragDeps = rag ? rag(prisma) : null;
   const logger = createLogger({ level: 'info', service: 'api' }, logStream);
   const app = createApp({
     logger,
@@ -78,8 +79,9 @@ export function buildIntegrationApp(
     }),
     conversationsService: createConversationsService({
       prisma,
-      rag: rag ? rag(prisma) : null,
-      embeddingModel: TEST_EMBEDDING_MODEL,
+      rag: ragDeps,
+      // Retrieval only uses versions embedded with the configured model: the provider's own.
+      embeddingModel: ragDeps?.embeddings.model ?? TEST_EMBEDDING_MODEL,
       historyQuestions: 4,
       staleRequestMs: 60_000,
       logger,

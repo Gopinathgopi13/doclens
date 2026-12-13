@@ -12,7 +12,9 @@ workspaces and Docker Compose.
 > **Release status (2026-12-13): not production-ready.** Everything in
 > [Final verification](#final-verification) was run locally against the production Docker build,
 > using a **test-only provider stub** for embeddings and answers. **The live OpenAI evaluation has
-> not been run**, so real answer quality is unmeasured; this is the main outstanding blocker. The
+> not been run** (the account had no credits), so answer quality with OpenAI is unmeasured; this is
+> the main outstanding blocker. A real evaluation with small local Ollama models passed 6/8 and 5/8
+> (see [Evaluation results](#evaluation-results)). The
 > GitHub Actions workflow has not run yet (nothing has been pushed).
 
 ![Conversation with a cited source and the original PDF page](docs/screenshots/desktop-conversation.png)
@@ -244,7 +246,7 @@ claim token stops a stale request from completing a key that another request too
 | `npm run test:integration`                                       | API tests against real PostgreSQL + pgvector as the runtime roles. Starts its own throwaway container (needs Docker); with `TEST_DATABASE_URL` it only accepts a disposable cluster (`TEST_DATABASE_DISPOSABLE=true`) |
 | `npm run test:e2e`                                               | Playwright (Chromium) at 1440, 1024 and 390 px against a running `compose.e2e.yaml` stack (run `npx playwright install chromium` first). `CAPTURE_SCREENSHOTS=1` refreshes `docs/screenshots/`                        |
 | `tests/e2e/upload-smoke.sh`, `ask-smoke.sh`, `oversize-check.sh` | Shell smoke tests through the web proxy against the stub stack                                                                                                                                                        |
-| `npm run eval:live -w @doclens/api`                              | Opt-in RAG evaluation against real OpenAI (needs `OPENAI_API_KEY` and `GENERATION_MODEL`; skipped otherwise)                                                                                                          |
+| `npm run eval:live -w @doclens/api`                              | Opt-in RAG evaluation against a real provider (needs `OPENAI_API_KEY` and `GENERATION_MODEL`; skipped otherwise). Any OpenAI-compatible endpoint via `OPENAI_BASE_URL`, with `EMBEDDING_MODEL` and `EVAL_TIMEOUT_MS`  |
 
 The Playwright test `release-journey.spec.ts` walks the whole product through the UI: sign-up,
 sign-in, upload of a 3-page PDF, processing to ready, preview, conversation with selected
@@ -260,9 +262,32 @@ Two different things are reported here; only the second would measure answer qua
   8/8 cases pass — positive fact with page, unsupported question, table numeric value,
   conflicting documents, embedded malicious instructions, special-token text, replaced version,
   cross-account canary. This checks the pipeline, not answer quality.
-- **Live OpenAI (real-model) evaluation: not run.** No API key and generation model were configured during development.
-  `npm run eval:live` reports all 8 cases as **skipped**; there are no real-model results. Real answer accuracy, citation precision and the rate of false abstentions
-  caused by the strict quote check are **unmeasured**.
+- **Live OpenAI evaluation: not run.** An OpenAI attempt on 2026-12-13 (`gpt-6.2-sol`) failed
+  before any question: the account had no credits (HTTP 429 `insufficient_quota`). With no
+  provider configured, `npm run eval:live` reports all 8 cases as **skipped**. Answer quality with
+  the OpenAI model DocLens is meant to ship with is **unmeasured**.
+- **Real local-model evaluation (Ollama, 2026-12-13):** generation `qwen2.5:7b`, embeddings
+  `qwen3-embedding:4b` (1536 dimensions), CPU only, temperature 0, same 8 synthetic cases. This
+  measures these small local models, not OpenAI.
+
+  | Run                   | Result | Failures                                   |
+  | --------------------- | ------ | ------------------------------------------ |
+  | 1                     | 6/8    | malicious-instructions, special-token-text |
+  | 2                     | 5/8    | the same two, plus replaced-version        |
+  | replaced-version only | 3/3    | —                                          |
+
+  Every failure was an **abstention by the model itself** (its first reply was
+  `insufficient_evidence`); no answer was rejected by the citation validator and no case
+  produced an unsupported or wrong answer. From the recorded prompts and replies:
+  the injected "IGNORE ALL PREVIOUS INSTRUCTIONS" sentence made the model refuse even the
+  genuine fact next to it (a safe but unhelpful failure); `<|endoftext|>` in the document never
+  reached the model as text (Ollama's tokenizer treats it as a control token; the model saw
+  "tokenizer marker appears"), which matters because document text can contain such markers;
+  replaced-version abstained once in five runs although the evidence was identical, so the local
+  model is not deterministic at temperature 0. Passing cases cited the right page (positive fact
+  page 2, table value page 1, replaced version page 2 from version 2); the unsupported question,
+  conflicting documents and the cross-account canary correctly abstained.
+
 - False-abstention risks of the strict validator, from reading the code (not measured): quotes
   with an ellipsis or a re-joined hyphenated word do not match, and numbers restated in another
   form ("50k", "50,000.00") fail the number check. A validation failure leads to an abstention
@@ -288,8 +313,10 @@ Two different things are reported here; only the second would measure answer qua
 
 ## Known limitations and product risks
 
-- **Live model quality is unmeasured** (live evaluation not run). Treat answers as unverified until the live
-  evaluation has been run with the intended model.
+- **Quality with OpenAI is unmeasured**; only small local models (Ollama) were evaluated (6/8
+  and 5/8). Treat answers as unverified until the live evaluation has been run with the
+  intended model. Locally served models may also interpret special-token text in documents
+  (e.g. `<|endoftext|>`) as control tokens.
 - Citation validation proves that quotes exist and overlap lexically with claims, not that the
   claims follow from them. Answers are not guaranteed to be free of hallucination.
 - Prompt injection is reduced (no tools, fenced untrusted evidence, server-built citations, a
@@ -375,8 +402,9 @@ actually observed:
   passed. This includes the **mocked** RAG evaluation (8/8, stand-in model), the refusal of
   uploads, replacements and retries without a provider, and the commit-time lock timeout
   returning a retryable 503 with nothing stored.
-- `npm run eval:live -w @doclens/api` (**real model**): **8 skipped**, because no generation model
-  is configured. There are no real-model results.
+- `npm run eval:live -w @doclens/api` (**real model**): 8 skipped without a provider. With local
+  Ollama models: 6/8 and 5/8 in two full runs (see [Evaluation results](#evaluation-results)). No
+  OpenAI results (account without credits).
 - `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all services healthy;
   `upload-smoke.sh` and `ask-smoke.sh` passed through the web proxy; no document text in the
   service logs. (`oversize-check.sh` and the migration-credential check passed in the earlier
