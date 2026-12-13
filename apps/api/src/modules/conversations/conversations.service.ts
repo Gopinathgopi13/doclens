@@ -128,13 +128,24 @@ async function beginRequest(
   return { kind: 'proceed', claim: taken[0]?.claim_token ?? null };
 }
 
+/**
+ * PostgreSQL canceled a statement on the pool's `statement_timeout` (SQLSTATE 57014), as Prisma's
+ * driver adapter reports it (P2010 with the driver error in `meta`). At commit this means the
+ * owner lock was held longer than the bound; the transaction rolled back, so nothing was stored.
+ */
+function isStatementTimeout(error: unknown): boolean {
+  const meta = (error as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } })
+    .meta;
+  return meta?.driverAdapterError?.cause?.originalCode === '57014';
+}
+
 function providerFailure(error: unknown, signal: AbortSignal, logger: Logger): AppError | null {
   // A definite outcome (404 conversation gone, 409 version changed, …) wins over a deadline or
   // disconnect that fired meanwhile.
   if (error instanceof AppError) return null;
-  // Prisma interactive-transaction timeout, e.g. waiting on the owner lock behind a long
-  // publication: retryable, not an internal error.
-  if ((error as { code?: unknown }).code === 'P2028') {
+  // Prisma interactive-transaction timeout or a database statement timeout, e.g. waiting on the
+  // owner lock behind a long publication: retryable, not an internal error (nothing committed).
+  if ((error as { code?: unknown }).code === 'P2028' || isStatementTimeout(error)) {
     return new AppError(503, 'SERVICE_UNAVAILABLE', 'The service is busy. Please try again.');
   }
   if (signal.aborted) {

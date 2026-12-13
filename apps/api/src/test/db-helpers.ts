@@ -3,13 +3,22 @@ import pg from 'pg';
 import { inject } from 'vitest';
 
 /** Pool connected as a given role of the integration database. */
-export function poolFor(role: 'migration' | 'app' | 'worker', max = 4): pg.Pool {
+/** `statementTimeoutMs` mirrors the production pool's server-side bound (db/pool.ts). */
+export function poolFor(
+  role: 'migration' | 'app' | 'worker',
+  max = 4,
+  statementTimeoutMs?: number,
+): pg.Pool {
   const url = {
     migration: inject('migrationDatabaseUrl'),
     app: inject('appDatabaseUrl'),
     worker: inject('workerDatabaseUrl'),
   }[role];
-  return new pg.Pool({ connectionString: url, max });
+  return new pg.Pool({
+    connectionString: url,
+    max,
+    ...(statementTimeoutMs === undefined ? {} : { statement_timeout: statementTimeoutMs }),
+  });
 }
 
 /** Runs `work` in a transaction with the RLS owner context set transaction-locally. */

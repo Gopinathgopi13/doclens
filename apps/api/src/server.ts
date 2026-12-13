@@ -105,6 +105,8 @@ runMain('api', async () => {
       uploadDeadlineMs: env.DOC_UPLOAD_DEADLINE_MS,
       uploadConcurrency: env.DOC_UPLOAD_CONCURRENCY,
       uploadsPerUserPerWindow: env.DOC_UPLOADS_PER_USER,
+      // Same variable the worker requires to process anything (see ingestion-worker.ts).
+      ingestionAvailable: Boolean(env.OPENAI_API_KEY),
       chat: {
         deadlineMs: env.CHAT_DEADLINE_MS,
         concurrency: env.CHAT_CONCURRENCY,

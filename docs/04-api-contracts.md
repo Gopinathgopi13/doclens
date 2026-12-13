@@ -52,6 +52,7 @@ All under `/api/v1/documents`, session required (checked before any body is read
 - `GET /:id/preview[?versionId=]` → the active version's original bytes, `application/pdf`, `Content-Disposition: inline`, `X-Document-Version`, no-store. 409 `VERSION_CONFLICT` if there is no ready version or `versionId` is no longer active.
 - `POST /:id/versions` (multipart, same rules) → 202; 409 `VERSION_CONFLICT` while another version is pending.
 - `POST /:id/retry` → 202 for a failed pending version (attempts reset); otherwise 409.
+- Release amendment: when no embedding provider is configured (`OPENAI_API_KEY` unset), `POST /`, `POST /:id/versions` and `POST /:id/retry` return 503 `PROVIDER_UNAVAILABLE` before reading the body ("Document processing is not configured on this server …"), instead of accepting work the worker can never process. Reads, preview and deletion are unaffected. `POST /conversations/:id/messages` also maps a database statement timeout at the final commit (owner lock held too long) to a retryable 503 `SERVICE_UNAVAILABLE`; the transaction rolls back and the Idempotency-Key is released.
 - `DELETE /:id/pending` → 204; removes the whole document if it never became ready; 409 if nothing is pending.
 - `DELETE /:id` → 204, hard delete including dependent conversations.
 - Limits (env, defaults): `DOC_MAX_BYTES` 25 MiB, `DOC_MAX_PAGES` 300, `DOC_MAX_PER_ACCOUNT` 20, `DOC_MAX_ACCOUNT_BYTES` 250 MiB including pending and failed versions; one pending version per document. Quotas are enforced under the owner lifecycle lock.

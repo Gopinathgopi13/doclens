@@ -132,6 +132,21 @@ describe('validateAnswer', () => {
   });
 });
 
+describe('model-written citation markers', () => {
+  it('removes nested markers that a single pass would turn into a forged one', () => {
+    const result = validateAnswer(
+      answered([
+        {
+          text: 'Claims are due within 90 days [[2]1] [S[1]1].',
+          sources: [{ sourceId: 'S2', quote: 'within 90 days of the date of service' }],
+        },
+      ]),
+      evidence,
+    );
+    expect(result.ok && result.answer.text).toBe('Claims are due within 90 days. [1]');
+  });
+});
+
 describe('locateQuote', () => {
   it('matches across whitespace, case, typographic quotes and dashes, returning the stored text', () => {
     const text = 'Members must keep “contact details” up to date — always.';

@@ -1,6 +1,6 @@
-# AI development log (fill with real evidence)
+# AI development log
 
-ViralLens requests the main AI prompts/rules and one example where AI was wrong and how you caught it. This is a template, not evidence of a completed incident.
+Main AI rules: [AGENTS.md](../AGENTS.md) / [CLAUDE.md](../CLAUDE.md). Every row below is an actual event from development with Claude Code; the most instructive mistakes are explained in "Selected AI mistakes" at the end.
 
 | Date/time | Tool | Prompt / task | Output reviewed | Verification command/result | Decision |
 |---|---|---|---|---|---|
@@ -48,15 +48,48 @@ ViralLens requests the main AI prompts/rules and one example where AI was wrong 
 | 2026-12-12 | Claude Code (Opus 5.5) | Mobile overview layout | Recent-document/conversation panels overflowed by 35 px at 390 px; the overflow check only measured the document element, not the scrolling `main` region, so the test missed it | Screenshot review of `mobile-overview.png` | `min-w-0` on panels, date hidden on phones; overflow helper now measures `#main` too and covers overview and conversation list (verified failing on the old build, passing after) |
 | 2026-12-12 | Claude Code (Opus 5.5) | Browser test setup | The suite creates ~15 accounts from one IP and hit the auth rate limit (30 per 15 min) | Playwright failures showing "Too many attempts" | Test-only `AUTH_RATE_LIMIT_PER_IP` override in `compose.e2e.yaml`; the production default is unchanged |
 | 2026-12-12 | Claude Code (Opus 5.5) review subagent | Independent review of the Phase 6 frontend | 10 findings, including an open redirect after sign-in (`/.//evil.example` passed the raw-string checks, then URL normalization produced `//evil.example`); a conversation removed server-side kept rendering cached answers and its source after the refetch 404; sign-out cleared the UI even when the server call failed; the ask timeout was reported as a connection problem; row-menu retry/discard errors were invisible; no live announcement for new answers; a status filter with radio semantics but no arrow keys; "Edit question" after a failed first question created a second empty conversation; `crypto.randomUUID` missing outside secure contexts; the rename dialog reused an abandoned edit; one selection highlighted [1] in several answers | All fixed. Regression tests: `safe-redirect` unit cases plus e2e for three unsafe `next` forms (confirmed navigating off-site on the old build); e2e "an open conversation whose document is deleted elsewhere stops showing its answers"; e2e for failed sign-out; unit tests for timeout vs network errors, v4 UUID fallback, and detecting deleted documents. A follow-up `/code-review` pass raised nits, also fixed: a 404 for a deleted document in scope was shown as "conversation is gone"; renaming bumped `updated_at` and reordered lists; closing the upload dialog after all bytes were sent aborted the request; the "Ready" filter hid documents being replaced; ordered lists restarted at 1; the session-loss redirect dropped the query string; deleting the open conversation briefly showed "no longer exists"; e2e hard-coded the origin | Pending user review |
+| 2026-12-13 | Claude Code (Opus 5.5) | `/code-review` nits on the Phase 6 diff | 10 nits (listed in the row above) | All fixed; unit 244, integration 188/188, Playwright 17/17 | Phase 6 committed `feat: build professional document workspace frontend` (owner-authorized) |
+| 2026-12-13 | Claude Code (Opus 5.5) review subagent | Final release security review (auth, CSRF, cross-user access, RLS/roles, SECURITY DEFINER, injection, uploads, provider config, races, CSP, cache isolation, logs) | No blockers. Should-fix: `cleanClaimText` stripped model-written citation markers in one pass, so `[[2]1]` left a forged `[1]` next to a claim. Informational: the 15 s statement timeout can end a long owner-lock wait at commit with 500 instead of 503 (nothing stored) | Marker stripping repeated until stable, unit test with nested markers; the timeout was mapped to 503 in the next row | Committed with the release changes |
+| 2026-12-13 | Claude Code (Opus 5.5) | Release journey and screenshot specs | Two test-authoring mistakes: a `getByText` matched both the abstention card and the new screen-reader announcement (strict-mode violation), and the mobile screenshot run typed into the composer while the modal source sheet was open (timeout) | Playwright failures | Exact-text locator; the sheet is closed before continuing |
+| 2026-12-13 | Claude Code (Opus 5.5) | Owner's final corrections before the release commit | Two gaps in earlier AI-written behavior: without an API key, the API still accepted uploads, replacements and retries that the worker could never process (documents stayed "Processing" forever, explained only in a log); and a statement timeout while the final chat commit waited for the owner lock surfaced as 500 (reproduced: the new test failed with 500 before the fix) | API refuses that work with 503 `PROVIDER_UNAVAILABLE` and a configuration message, shown with a title in the upload dialog; SQLSTATE 57014 at commit maps to retryable 503. Tests: integration "without an embedding provider, refuses new processing with 503 but keeps documents usable", integration "a commit that times out waiting for the owner lock is a retryable 503 that stores nothing" (key reusable afterwards, exactly one stored exchange), Playwright upload-dialog message | Committed with the release changes (owner-authorized) |
 
-## Actual AI mistake (complete before submission)
-- Tool and exact prompt or linked transcript: Claude Code (Opus 5.5), Phase 2 foundation task ("Implement only Phase 2 — Project Foundation …"). While formatting its own new files it ran `pnpm exec prettier --write .` at the repository root.
-- Incorrect suggestion/code: a repo-wide formatting command with no ignore entries for the pre-existing specification pack, so Prettier rewrote docs/01–10, AGENTS.md, CLAUDE.md and START-HERE.md.
-- Why it was wrong: the workflow rules say to avoid overwriting unrelated work. The spec pack is authored input, not generated output, and reformatting it would have mixed unrelated churn into the Phase 2 diff.
-- Test or review that caught it: `git status --short` immediately afterwards listed 13 modified spec files that the task never meant to touch.
-- Correction and relevant commit: restored them with `git checkout -- docs AGENTS.md CLAUDE.md START-HERE.md` and added those paths to `.prettierignore`, so `pnpm format` and the CI `format:check` cannot touch them. Commit pending user review (nothing committed yet).
-- Actual verification result: `git status` afterwards showed only new Phase 2 files and the intended doc amendments; `pnpm format:check` passes with the spec files excluded.
+## Selected AI mistakes
 
-Second, smaller incident found in a code review of the same phase: docs/02 claimed "integration test proves concurrent runs fail without [the advisory lock]". That had been checked only manually, by temporarily removing the lock. The claim was reworded to describe the manual check. A test now also checks that waiting for the lock is bounded.
+Each was a genuine defect in code written by the AI, found before commit and fixed with a test.
 
-Potential review targets (not actual mistakes): retrieval filter after global nearest-neighbor search; incorrect RLS test using superuser; deleting document but retaining generated history; citation IDs invented by model; worker resurrecting deleted document; mismatched PDF page number. Record only an incident you actually observed and fixed.
+### 1. Open redirect after sign-in (security)
+- **What was wrong:** `safeNext()` accepted any `next` value that started with one `/` and not `//`. URL parsing then removed dot segments, so `/login?next=/.//evil.example` sent a freshly signed-in user to `//evil.example`, another site.
+- **Why it mattered:** a phishing link on the real login page could hand the authenticated user to an attacker's page.
+- **How it was found:** independent review subagent of the Phase 6 frontend; confirmed with `new URL('/.//evil.com', base).pathname`.
+- **Fix:** the same checks also run on the normalized path (`apps/web/src/lib/safe-redirect.ts`).
+- **Regression tests:** `safe-redirect.test.ts` (`/.//`, `/..//`, `/%2e//`, `/a/..//`, backslash) and Playwright `unsafe "next" destinations are ignored after sign-in`.
+
+### 2. Idempotency-Key dropped by the web proxy (integration)
+- **What was wrong:** the API implemented idempotent chat requests, but the Next.js proxy forwards only an allowlist of headers and `idempotency-key` was missing. API tests (which bypass the proxy) passed.
+- **Why it mattered:** a retried question through the real browser path would call the model again and store a second, possibly different, answer.
+- **How it was found:** the Compose smoke test `tests/e2e/ask-smoke.sh` replayed the request and got a different message id.
+- **Fix:** header added to the proxy allowlist.
+- **Regression tests:** proxy unit test; `ask-smoke.sh` (in CI); Playwright workflow asserts the retry reuses the same key.
+
+### 3. Stale request completing another request's idempotency key (concurrency)
+- **What was wrong:** a request whose claim on a key had expired and been taken over could still release or complete that key.
+- **Why it mattered:** two concurrent requests for one question could both persist answers, or one could erase the other's in-flight state.
+- **How it was found:** `/code-review` of Phase 5.
+- **Fix:** a rotating `claim_token`; release and completion require the current token.
+- **Regression tests:** integration tests including "a stale request that finishes after a takeover cannot persist its answer" (verified failing with the condition removed).
+
+### 4. A privilege revocation that did nothing (database security)
+- **What was wrong:** the roles migration used `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC`, with a comment claiming future functions were opt-in. A per-schema entry cannot revoke PostgreSQL's global default.
+- **Why it mattered:** any later `SECURITY DEFINER` function would have been executable by the restricted runtime roles by default.
+- **How it was found:** `/code-review` of Phase 3; confirmed on a throwaway PostgreSQL 18 with `has_function_privilege`.
+- **Fix:** the global form of the statement.
+- **Regression test:** integration test creates a function as the migration role and asserts `doclens_app` and `doclens_worker` cannot execute it.
+
+### 5. Deleted conversations still shown after a replacement (lifecycle, frontend)
+- **What was wrong:** the frontend watcher that drops cached conversations when a document gets a new version compared a merged snapshot of every cached document query; an older cached list masked the new version.
+- **Why it mattered:** the sidebar kept offering a conversation the server had already deleted because its evidence was obsolete.
+- **How it was found:** Playwright workflow test (link still present after v2 became ready).
+- **Fix:** compare only the query that just fetched successfully; a complete list also detects deleted documents.
+- **Regression tests:** `use-version-watcher.test.ts`; Playwright workflow and "an open conversation whose document is deleted elsewhere stops showing its answers".
+
+The earlier, smaller incidents (for example the repo-wide Prettier run that reformatted the specification pack, and an overstated claim about an advisory-lock test) are in the table above.

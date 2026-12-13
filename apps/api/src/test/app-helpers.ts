@@ -38,6 +38,7 @@ export function testConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     uploadDeadlineMs: 120_000,
     uploadConcurrency: 16,
     uploadsPerUserPerWindow: 1_000,
+    ingestionAvailable: true,
     chat: { deadlineMs: 30_000, concurrency: 16, perUserPerWindow: 1_000 },
     ...overrides,
   };

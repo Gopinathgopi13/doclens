@@ -24,6 +24,8 @@ export interface DocumentsRouterOptions {
   uploadDeadlineMs: number;
   uploadConcurrency: number;
   uploadsPerUserPerWindow: number;
+  /** False when no embedding provider is configured; see AppConfig.ingestionAvailable. */
+  ingestionAvailable: boolean;
 }
 
 const UPLOAD_WINDOW_MS = 15 * 60 * 1000;
@@ -94,6 +96,7 @@ export function documentsRouter({
   uploadDeadlineMs,
   uploadConcurrency,
   uploadsPerUserPerWindow,
+  ingestionAvailable,
 }: DocumentsRouterOptions): Router {
   const router = Router();
   const uploadLimits = {
@@ -101,7 +104,21 @@ export function documentsRouter({
     idleTimeoutMs: uploadIdleTimeoutMs,
     deadlineMs: uploadDeadlineMs,
   };
-  const guards = uploadGuards(uploadConcurrency, uploadsPerUserPerWindow);
+  // Refuses work the worker cannot do, before quotas are spent or any body is read.
+  const requireIngestion: RequestHandler = (_req, _res, next) => {
+    if (ingestionAvailable) {
+      next();
+      return;
+    }
+    next(
+      new AppError(
+        503,
+        'PROVIDER_UNAVAILABLE',
+        'Document processing is not configured on this server (no AI provider key is set), so new PDFs cannot be processed. Existing documents can still be opened and deleted.',
+      ),
+    );
+  };
+  const guards = [requireIngestion, ...uploadGuards(uploadConcurrency, uploadsPerUserPerWindow)];
   // Authentication happens before any route reads (potentially large) request bodies.
   router.use(requireAuth(auth, cookie));
 
@@ -144,7 +161,7 @@ export function documentsRouter({
     res.status(202).json({ document } satisfies DocumentResponse);
   });
 
-  router.post('/:id/retry', async (req, res) => {
+  router.post('/:id/retry', requireIngestion, async (req, res) => {
     const document = await service.retry(authenticatedUser(req).id, documentId(req));
     res.status(202).json({ document } satisfies DocumentResponse);
   });

@@ -30,6 +30,12 @@ export interface AppConfig {
   uploadDeadlineMs: number;
   uploadConcurrency: number;
   uploadsPerUserPerWindow: number;
+  /**
+   * False when no embedding provider is configured (no OPENAI_API_KEY). The worker shares this
+   * configuration, so new uploads, replacements and retries could never be processed: they are
+   * refused with 503 instead of staying "processing" forever. Reading and deleting still work.
+   */
+  ingestionAvailable: boolean;
   chat: ChatLimits;
 }
 
@@ -110,6 +116,7 @@ export function createApp(deps: AppDependencies): Express {
       uploadDeadlineMs: config.uploadDeadlineMs,
       uploadConcurrency: config.uploadConcurrency,
       uploadsPerUserPerWindow: config.uploadsPerUserPerWindow,
+      ingestionAvailable: config.ingestionAvailable,
     }),
   );
 

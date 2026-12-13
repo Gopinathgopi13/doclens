@@ -138,8 +138,13 @@ function supportedByQuotes(claim: string, quotes: string[]): boolean {
 
 /** Model text must not smuggle its own citation markers or control characters. */
 function cleanClaimText(text: string): string {
-  return text
-    .replace(/\[(?:\d+|S\d+)\]/gi, '')
+  // Repeat until stable: one pass over "[[2]1]" would leave a forged "[1]" behind.
+  let stripped = text;
+  for (let previous = ''; previous !== stripped;) {
+    previous = stripped;
+    stripped = stripped.replace(/\[(?:\d+|S\d+)\]/gi, '');
+  }
+  return stripped
     .replace(/./gsu, (c) => ((c.codePointAt(0) ?? 0) < 0x20 && c !== '\n' ? ' ' : c))
     .replace(/\s+/g, ' ')
     .replace(/\s+([.,;:!?])/g, '$1')

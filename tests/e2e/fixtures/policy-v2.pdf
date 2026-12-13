@@ -1,0 +1,45 @@
+%PDF-1.7
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [5 0 R 7 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Length 98 >>
+stream
+BT /F1 11 Tf 1 0 0 1 72 720 Tm (Acme Health Policy, revised edition for the new plan year.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 213 >>
+stream
+BT /F1 11 Tf 1 0 0 1 72 720 Tm (Inpatient expenses are covered up to an annual limit of 75,000 dollars.) Tj ET
+BT /F1 11 Tf 1 0 0 1 72 706 Tm (Outpatient visits require a copayment of 30 dollars per visit.) Tj ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 6 0 R >>
+endobj
+xref
+0 8
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000371 00000 n 
+0000000497 00000 n 
+0000000760 00000 n 
+trailer
+<< /Size 8 /Root 1 0 R >>
+startxref
+886
+%%EOF

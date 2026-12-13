@@ -616,6 +616,45 @@ describe('idempotency', () => {
     expect(replay.assistantMessage.id).toBe(askResponseSchema.parse(b.body).assistantMessage.id);
   });
 
+  it('a commit that times out waiting for the owner lock is a retryable 503 that stores nothing', async () => {
+    // Same statement timeout mechanism as production (15 s there), shortened for the test.
+    const shortPool = poolFor('app', 4, 1_000);
+    const short = buildRagApp(shortPool);
+    const { cookie, doc, conversationId } = await setup();
+    const me = (await authed(ctx.app, cookie).get('/api/v1/auth/me')).body as {
+      user: { id: string };
+    };
+    const gate = createGate();
+    short.setGeneration(scriptedGeneration(extractiveAnswer, { gate: gate.wait }).provider);
+    const key = randomUUID();
+    const pending = ask(short.app, cookie, conversationId, INPATIENT, [doc.id], key).then((r) => r);
+    await gate.reached;
+    // A long lifecycle operation (e.g. a publication) holds the owner lock during the commit.
+    const holder = await admin.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [
+        `doclens.owner:${me.user.id}`,
+      ]);
+      gate.open();
+      const res = await pending;
+      expect(res.status).toBe(503);
+      expect(errorCode(res)).toBe('SERVICE_UNAVAILABLE');
+      expect(await storedMessageCount(conversationId)).toBe(0);
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    // The key was released: the same request succeeds once the lock is free, exactly once.
+    short.setGeneration(scriptedGeneration(extractiveAnswer).provider);
+    expect((await ask(short.app, cookie, conversationId, INPATIENT, [doc.id], key)).status).toBe(
+      200,
+    );
+    expect(await storedMessageCount(conversationId)).toBe(2);
+    await short.prisma.$disconnect();
+    await shortPool.end();
+  });
+
   it('releases the key when the request fails, so it can be retried', async () => {
     const { cookie, doc, conversationId } = await setup();
     ctx.setGeneration(
@@ -644,6 +683,37 @@ describe('provider failures, cancellation and limits', () => {
     expect(errorCode(res)).toBe('PROVIDER_UNAVAILABLE');
     expect(scripted.calls).toHaveLength(1);
     expect(ctx.logLines.join('')).toContain('rejected the credentials');
+  });
+
+  it('without an embedding provider, refuses new processing with 503 but keeps documents usable', async () => {
+    const { cookie, doc } = await setup();
+    const off = buildRagApp(appPool, { ingestionAvailable: false });
+    const client = authed(off.app, cookie);
+    const before = (await client.get('/api/v1/documents')).body as unknown;
+
+    // Upload, replacement and retry could never be processed: refused, and nothing is created.
+    for (const res of [
+      await upload(off.app, cookie, policyPdf()),
+      await upload(
+        off.app,
+        cookie,
+        policyV2Pdf(),
+        'v2.pdf',
+        `/api/v1/documents/${doc.id}/versions`,
+      ),
+      await client.post(`/api/v1/documents/${doc.id}/retry`),
+    ]) {
+      expect(res.status).toBe(503);
+      expect(errorCode(res)).toBe('PROVIDER_UNAVAILABLE');
+      expect(errorResponseSchema.parse(res.body).error.message).toMatch(/not configured/);
+    }
+    expect((await client.get('/api/v1/documents')).body).toEqual(before);
+
+    // The existing, ready document stays readable, previewable and deletable.
+    expect((await client.get(`/api/v1/documents/${doc.id}`)).status).toBe(200);
+    expect((await client.get(`/api/v1/documents/${doc.id}/preview`)).status).toBe(200);
+    expect((await client.delete(`/api/v1/documents/${doc.id}`)).status).toBe(204);
+    await off.prisma.$disconnect();
   });
 
   it('returns 503 when question answering is not configured', async () => {

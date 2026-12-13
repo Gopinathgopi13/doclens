@@ -90,7 +90,7 @@ jobs:
         run: tests/e2e/oversize-check.sh 10
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Browser end-to-end (desktop 1440 px and mobile 390 px, axe, CSP)
+      - name: Browser end-to-end (1440, 1024 and 390 px, axe, CSP, release journey)
         run: npm run test:e2e
       - name: Upload Playwright artifacts
         if: failure()

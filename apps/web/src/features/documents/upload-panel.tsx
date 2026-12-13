@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/cn';
-import { errorMessage } from '@/lib/api';
+import { ApiError, errorMessage } from '@/lib/api';
 import { useUpload } from './hooks';
 
 const MAX_BYTES = 25 * 1024 * 1024;
@@ -154,7 +154,16 @@ export function UploadPanel({ documentId, onDone }: { documentId?: string; onDon
         </div>
       ) : null}
       {localError ? <Alert>{localError}</Alert> : null}
-      {upload.isError && !cancelled ? <Alert>{errorMessage(upload.error)}</Alert> : null}
+      {upload.isError && !cancelled ? (
+        <Alert
+          // The server has no AI provider configured: a setup problem, not a bad file.
+          {...(upload.error instanceof ApiError && upload.error.code === 'PROVIDER_UNAVAILABLE'
+            ? { title: 'Document processing is not available' }
+            : {})}
+        >
+          {errorMessage(upload.error)}
+        </Alert>
+      ) : null}
       {cancelled ? <Alert tone="neutral">Upload cancelled. Nothing was saved.</Alert> : null}
     </div>
   );

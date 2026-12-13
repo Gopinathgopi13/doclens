@@ -1,74 +1,348 @@
 # DocLens
 
-Grounded question answering over your own PDF documents. **Status: Phase 6 (frontend).** Sign-up and
-sign-in, an overview, the document library (upload, processing status, preview, replace, retry,
-delete), conversations (rename, delete, history) and grounded answers with an evidence inspector
-and authenticated PDF viewer work end to end in the browser; see
-[docs/09-implementation-plan.md](docs/09-implementation-plan.md).
+DocLens answers questions about your own PDF documents and shows where every answer comes from.
+You upload PDFs, choose which documents a question may use, and get an answer in which every
+claim cites an exact passage and page that you can open in the original PDF. When the selected
+documents do not support an answer, DocLens says so instead of guessing.
 
-## What exists today
+It is a 48-hour take-home built from scratch in TypeScript: a Next.js + Tailwind frontend, an
+Express API, a separate ingestion worker, PostgreSQL with pgvector, Prisma migrations, npm
+workspaces and Docker Compose.
 
-| Piece                              | Location                                                                     | Notes                                                                                                                                                                              |
-| ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web (Next.js App Router, Tailwind) | `apps/web`                                                                   | Sign-in, document library, chat with evidence inspector and PDF page viewer; nonce-based CSP; same-origin proxy at `/api/v1/*` → API                                               |
-| API (Express 5)                    | `apps/api/src/server.ts`                                                     | Health, auth, Origin-based CSRF check, rate limits, request ids, central errors, redacted JSON logs                                                                                |
-| Documents                          | `apps/api/src/modules/documents`                                             | Upload, list, preview, replace, retry, discard, hard delete; quotas, upload deadlines and admission control                                                                        |
-| Ingestion worker                   | `apps/api/src/workers/ingestion-worker.ts`, `apps/api/src/modules/ingestion` | Separate container as `doclens_worker`: leased PostgreSQL job queue, PDF.js extraction in worker threads, token-aware chunking, OpenAI embeddings, fenced atomic publication       |
-| Conversations / RAG                | `apps/api/src/modules/conversations`, `apps/api/src/modules/rag`             | Hybrid retrieval (pgvector + full-text, RRF) over the selected active versions, structured generation, server-side citation validation, lifecycle-safe commit, idempotency, limits |
-| Schema + migrations (Prisma)       | `apps/api/prisma`                                                            | All tables, pgvector(1536), FTS, composite ownership keys, roles, RLS, SECURITY DEFINER auth and queue functions                                                                   |
-| Shared contracts (Zod)             | `packages/contracts`                                                         | Error envelope, health, auth, documents and conversations schemas                                                                                                                  |
-| Database                           | `compose.yaml` (`pgvector/pgvector:1.0.0-pg18`)                              | Not published to the host                                                                                                                                                          |
+> **Release status (2026-12-13): not production-ready.** Everything in
+> [Final verification](#final-verification) was run locally against the production Docker build,
+> using a **test-only provider stub** for embeddings and answers. **The live OpenAI evaluation has
+> not been run**, so real answer quality is unmeasured; this is the main outstanding blocker. The
+> GitHub Actions workflow has not run yet (nothing has been pushed).
 
-Architecture and decisions: [docs/02](docs/02-architecture.md), database and roles:
-[docs/03](docs/03-database-design.md), API: [docs/04](docs/04-api-contracts.md), security:
-[docs/06](docs/06-security.md) (each has "Phase N amendments" sections).
+![Conversation with a cited source and the original PDF page](docs/screenshots/desktop-conversation.png)
 
-## Run with Docker Compose
+| Documents                                          | Replacement explained before confirming                 | Not found in the selected documents                    |
+| -------------------------------------------------- | ------------------------------------------------------- | ------------------------------------------------------ |
+| ![Library](docs/screenshots/desktop-documents.png) | ![Replace](docs/screenshots/desktop-replace-dialog.png) | ![Abstention](docs/screenshots/desktop-abstention.png) |
 
-Requires Docker with Compose v2.
+Phone (390 px): [conversation](docs/screenshots/mobile-conversation.png),
+[navigation](docs/screenshots/mobile-navigation.png),
+[PDF preview](docs/screenshots/mobile-preview.png). Tablet (1024 px):
+[documents](docs/screenshots/tablet-documents.png),
+[conversation](docs/screenshots/tablet-conversation.png). All screenshots use a synthetic policy
+document and throwaway test accounts.
+
+## Features
+
+- **Accounts:** sign-up, sign-in, sign-out, and session expiry with a return to the requested
+  page. Sessions are HttpOnly cookies; nothing about the session is kept in browser storage.
+- **Document library:** drag-and-drop or file-picker upload with real progress, processing status
+  that updates by itself, preview of the original PDF, replacement with a new version, retry of
+  failed processing, discarding a pending replacement, permanent deletion, and usage against
+  quotas (20 documents and 250 MB per account by default).
+- **Conversations:** explicit document scope (only ready documents can be chosen, and the scope
+  is always visible), follow-up questions, rename, delete, paginated history.
+- **Grounded answers:** each claim cites numbered sources. The evidence panel shows the document,
+  version, page and exact stored text, and opens the cited page in an authenticated PDF viewer
+  with page navigation and zoom. Unsupported questions get a fixed "not found" answer with no
+  sources.
+- **Lifecycle consistency:** a replacement becomes active only after it is fully processed.
+  Conversations that used a replaced or deleted document are deleted with it.
+- **Responsive and accessible:** layouts for 1440, 1024 and 390 px, keyboard navigation, and
+  automated WCAG 2.1 AA checks (axe, serious and critical rules).
+
+## Quick start
+
+### Prerequisites
+
+- Docker with Compose v2 (tested with Docker 29.9).
+- For real use, an OpenAI API key and a chat model with structured-output support. Without them
+  the stack still starts and existing documents stay readable, but uploads, replacements,
+  retries and questions are refused with a 503 that the UI explains.
+- For host development and tests only: Node 26.13+ with its bundled npm 11.20+.
+
+### One-command startup
 
 ```sh
 cp .env.example .env
 # Fill POSTGRES_PASSWORD, APP_DB_PASSWORD and WORKER_DB_PASSWORD, e.g. each with: openssl rand -hex 24
+# For real use also set OPENAI_API_KEY and GENERATION_MODEL
 docker compose up --build --wait
-curl http://127.0.0.1:3000/api/v1/health/ready   # {"status":"ok","checks":{"database":"ok"}}
 ```
 
-Open http://localhost:3000 (it must match `WEB_ORIGIN`). Only the web container is published, on
-loopback. The one-off `migrate` service applies migrations as the owner role and enables the
-restricted `doclens_app`/`doclens_worker` logins; API and worker connect only as those roles.
-Stop with `docker compose down` (add `--volumes` to delete the database).
+Open http://localhost:3000. Compose builds the images, starts PostgreSQL with pgvector, runs the
+migrations once (the `migrate` service), then starts the API, the worker and the web app.
+`--wait` returns when all of them are healthy. Data lives in the `db-data` volume and survives
+restarts; `docker compose down --volumes` deletes it.
 
-**AI providers / external processing:** set `OPENAI_API_KEY` (and `GENERATION_MODEL`, a chat
-model with structured-output support) in `.env`. The worker then sends extracted document text to
-OpenAI (or `OPENAI_BASE_URL`) for embeddings, and the API sends questions and up to 8 document
-excerpts per question for answer generation; the provider's retention policy applies. Without a
-key the stack still starts, but uploads stay `processing` and asking returns 503. To try the
-full pipeline without a key, use the test-only stub:
+Health: `curl http://127.0.0.1:3000/api/v1/health/live` and `/api/v1/health/ready` (which also
+checks the database).
+
+**Trying it without an API key** uses the test-only stub. Its answers come from a naive keyword
+matcher and say nothing about real answer quality:
 
 ```sh
 docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
-tests/e2e/upload-smoke.sh tests/e2e/fixtures/policy.pdf   # signup → upload → ready → preview → replace → delete
-tests/e2e/ask-smoke.sh tests/e2e/fixtures/policy.pdf      # upload → grounded answer with citation → replay → delete
 ```
 
-The stub's "model" is a naive keyword matcher for wiring checks only; real answer quality needs
-a real provider (`npm run eval:live -w @doclens/api`).
+### Environment variables
 
-Try the API through the web proxy (unsafe requests need the `Origin` header):
+All configuration is in `.env` (git-ignored; template in [.env.example](.env.example)). The
+API and worker validate it with Zod at startup and refuse to start on invalid values.
 
-```sh
-curl -c jar -H 'Origin: http://localhost:3000' -H 'Content-Type: application/json' \
-  -d '{"email":"me@example.test","password":"correct horse battery staple"}' \
-  http://127.0.0.1:3000/api/v1/auth/signup
-curl -b jar http://127.0.0.1:3000/api/v1/auth/me
-curl -b jar -H 'Origin: http://localhost:3000' -F 'file=@tests/e2e/fixtures/policy.pdf' \
-  http://127.0.0.1:3000/api/v1/documents
+| Variable                                                   | Required         | Purpose                                                                                                                                  |
+| ---------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `POSTGRES_PASSWORD`                                        | yes              | Password of the migration/owner role (used only by the `db` and `migrate` services)                                                      |
+| `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`                    | yes (≥ 16 chars) | Passwords of the restricted runtime roles `doclens_app` (API) and `doclens_worker` (worker)                                              |
+| `OPENAI_API_KEY`                                           | for real use     | Embeddings (worker) and answers (API). Without it, uploads, replacements, retries and questions are refused with 503 (and a log warning) |
+| `GENERATION_MODEL`                                         | for answers      | Chat model name, chosen explicitly (no default)                                                                                          |
+| `OPENAI_BASE_URL`, `EMBEDDING_MODEL`                       | no               | Defaults `https://api.openai.com/v1` and `text-embedding-3-small` (must produce 1536 dimensions)                                         |
+| `WEB_ORIGIN`, `WEB_PORT`                                   | no               | The origin opened in the browser (CSRF check, cookie `Secure` flag); default `http://localhost:3000`                                     |
+| `DOC_MAX_BYTES`, `DOC_MAX_PAGES`, `DOC_MAX_PER_ACCOUNT`, … | no               | Upload and quota limits; defaults are listed in `.env.example`                                                                           |
+| `CHAT_DEADLINE_MS`, `GENERATION_TEMPERATURE`, `LOG_LEVEL`  | no               | Answer deadline (60 s), model temperature, log level                                                                                     |
+
+In production (`NODE_ENV=production`, as Compose sets it) the API refuses a plain-HTTP provider
+URL and a plain-HTTP `WEB_ORIGIN`, except on loopback.
+
+**External processing:** with a key, the worker sends extracted document text to the provider
+for embeddings, and the API sends each question with up to 8 document excerpts for answer
+generation. The provider's retention policy applies. The UI states this under the question box.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  B[Browser] -->|same origin| W[web: Next.js 16<br/>pages + /api/v1 proxy]
+  W -->|internal network| A[api: Express 5<br/>as doclens_app]
+  A --> P[(PostgreSQL 18 + pgvector<br/>RLS, PDFs, chunks, jobs)]
+  K[worker: ingestion<br/>as doclens_worker] --> P
+  K -->|document text| E[OpenAI embeddings]
+  A -->|question| E
+  A -->|question + up to 8 excerpts| G[OpenAI chat model]
+  M[migrate: one-off<br/>prisma migrate deploy] --> P
 ```
 
-## Develop on the host
+- Only the web container is published, on loopback. The browser talks only to the web origin;
+  a Next.js route handler forwards `/api/v1/*` to the API with an allowlist of headers.
+- The API and the worker run the same image with different commands; neither holds migration
+  credentials. The job queue is a PostgreSQL table with leases (no Redis).
+- PDFs are stored in PostgreSQL (`bytea`), so a version, its chunks and its bytes are published
+  and deleted in one transaction.
 
-Requires Node 26.13+ with its bundled npm (11.20+).
+### Technology stack
+
+| Layer      | Choice                                                                                                                             |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Frontend   | Next.js 16 (App Router), React 19, Tailwind 4, TanStack Query 5, React Hook Form, Radix primitives, PDF.js 6                       |
+| API/worker | Express 5, Zod 4 (contracts shared with the web app), pino (redacted JSON logs), busboy, PDF.js 6 in worker threads, gpt-tokenizer |
+| Data       | PostgreSQL 18, pgvector, PostgreSQL full-text search, Prisma 7 (schema, migrations, client) plus parameterized raw SQL             |
+| AI         | OpenAI `text-embedding-3-small` (1536 dimensions) and a configured chat model, called with plain `fetch`                           |
+| Tooling    | npm workspaces, TypeScript 6 (strict), ESLint 10, Prettier, Vitest 5, Playwright 1.66 with axe, Gitleaks, Docker Compose           |
+
+### Project structure
+
+```
+apps/web/src/          Next.js app: app/ (routes), features/ (auth, overview, documents,
+                       conversations, evidence), components/ (ui, layout), lib/ (API client,
+                       query keys, providers), proxy.ts (sign-in redirect and CSP)
+apps/api/src/          modules/ (auth, documents, ingestion, rag, conversations, health),
+                       workers/ (ingestion worker), db/, config/ (environment schema),
+                       middleware/, eval/ (RAG evaluation), test/ (fixtures and helpers)
+apps/api/prisma/       schema.prisma and SQL migrations (roles, RLS, SECURITY DEFINER functions)
+packages/contracts/    Zod request/response schemas shared by web and API
+tests/e2e/             Playwright specs, shell smoke tests, test-only OpenAI stub, fixtures
+docs/                  requirements, architecture, database, API, RAG, security, UI, testing,
+                       plan, AI development log, submission checklist
+```
+
+## How it works
+
+### RAG pipeline
+
+Upload → validate → queue → extract text per page → chunk → embed → publish atomically. At
+question time: resolve the scope → hybrid retrieval → structured generation → citation
+validation → lifecycle re-check → store and return. The sections below describe each step.
+
+### Document ingestion lifecycle
+
+1. **Upload (API).** The size limit is enforced while streaming. The file must start with
+   `%PDF-`, parse with PDF.js in an isolated thread (heap cap, 15 s), have at most 300 pages and
+   not be encrypted. Quotas are checked under a per-owner lock. One transaction creates the
+   document, a `queued` version and an ingestion job.
+2. **Processing (worker).** The worker claims the job with `FOR UPDATE SKIP LOCKED` and a lease
+   token. It extracts text per page with coordinates (lines, columns, simple tables,
+   de-hyphenation), chunks it (about 600 tokens, at most 100 tokens of overlap, never across
+   pages; table rows keep their headers), and embeds the chunks in bounded batches with
+   timeouts and retries.
+3. **Publication.** In one transaction, after re-checking the lease token and that the version is
+   still the document's pending version, the chunks are inserted and the version becomes active.
+   A failed version never becomes active. If the lease expired or the document was deleted, a
+   late worker's write does nothing (no resurrection).
+4. PDFs without extractable text (scans) fail with a clear reason; there is no OCR. Layout
+   heuristics that may be unreliable add warnings, which the library shows.
+
+### Hybrid retrieval
+
+The selected document ids are resolved under row-level security to their **active, ready**
+versions; any foreign or missing id returns 404, and the scope is never widened. Both rankings
+run inside SQL that is restricted to those versions _before_ ranking:
+
+- exact cosine similarity over pgvector embeddings (top 20), and
+- PostgreSQL full-text search over the question's own words (top 20),
+
+combined with reciprocal rank fusion (k = 60). Up to 8 chunks (at most 6,000 tokens) become the
+evidence. No similarity threshold is presented as a confidence score; with no candidates the
+answer is an abstention, without a model call.
+
+### Citation validation
+
+The model receives the question and evidence blocks labelled `S1`…`S8`, fenced with a random
+per-request marker and declared untrusted. It has no tools. It must return structured JSON:
+claims, each with source ids and short quotes copied exactly, or an abstention. The server
+checks, all or nothing:
+
+- the JSON matches the schema, and every claim cites at least one source id that was supplied;
+- every quote (12–300 characters) occurs in that source's stored text, ignoring case, whitespace
+  and typographic quotes; the stored excerpt is the exact span of the stored text;
+- every number in a claim appears in its quotes, and the claim shares a content word with them.
+
+If validation fails there is one corrective retry, then a fixed abstention. Citation numbers,
+document, version, filename, page and excerpt are assigned by the server, never taken from the
+model, and model-written markers like `[3]` are stripped. The model's free-text explanation is
+never shown. **This validates provenance and lexical overlap, not entailment:** a model can
+still misstate quoted content using the same words.
+
+### Version replacement, deletion and the final commit
+
+Every passage given to the model, cited or not, is recorded as a dependency of the answer. After
+generation the API takes the owner's lifecycle lock and re-checks that every version used is
+still active and the conversation still exists. Only then is the answer stored and returned;
+otherwise the request fails with 409 and nothing is saved. Publishing a replacement or deleting a
+document, under the same lock, deletes every conversation that depended on the old content.
+Chat requests carry an `Idempotency-Key`: a retry returns the stored answer, and a rotating
+claim token stops a stale request from completing a key that another request took over.
+
+### Authentication and isolation
+
+- Passwords are hashed with Argon2id (Node `crypto.argon2`). Session tokens are random, stored
+  only as hashes, and sent as an HttpOnly, SameSite=Lax cookie (`__Host-` prefix and `Secure`
+  over HTTPS) that lasts 7 days; logout revokes the session. Sign-in and sign-up are rate
+  limited, and chat and uploads have per-user quotas.
+- CSRF: every state-changing request must carry an `Origin` equal to `WEB_ORIGIN`.
+- The owner is always derived from the session. Every table has an `owner_id`, composite
+  ownership foreign keys and forced PostgreSQL row-level security. The API connects as
+  `doclens_app` (not the owner, no BYPASSRLS) and sets the user per transaction; integration tests
+  run as that real role. Authentication and queue functions are `SECURITY DEFINER` with a pinned
+  `search_path` and minimal grants.
+- Browser: nonce-based Content-Security-Policy, `Cache-Control: private, no-store`, answers
+  rendered as plain text (no HTML or Markdown, no automatic external requests), and the query
+  cache is cleared on sign-out, on any 401 and when the account changes.
+
+## Testing and verification
+
+| Command                                                          | What                                                                                                                                                                                                                  |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm ci`                                                         | Install (Node 26.13+)                                                                                                                                                                                                 |
+| `npm run format:check`, `lint`, `typecheck`, `build`             | Prettier, ESLint (strict type-checked, jsx-a11y), `tsc`, production builds                                                                                                                                            |
+| `npm test`                                                       | Unit tests (no database)                                                                                                                                                                                              |
+| `npm run test:integration`                                       | API tests against real PostgreSQL + pgvector as the runtime roles. Starts its own throwaway container (needs Docker); with `TEST_DATABASE_URL` it only accepts a disposable cluster (`TEST_DATABASE_DISPOSABLE=true`) |
+| `npm run test:e2e`                                               | Playwright (Chromium) at 1440, 1024 and 390 px against a running `compose.e2e.yaml` stack (run `npx playwright install chromium` first). `CAPTURE_SCREENSHOTS=1` refreshes `docs/screenshots/`                        |
+| `tests/e2e/upload-smoke.sh`, `ask-smoke.sh`, `oversize-check.sh` | Shell smoke tests through the web proxy against the stub stack                                                                                                                                                        |
+| `npm run eval:live -w @doclens/api`                              | Opt-in RAG evaluation against real OpenAI (needs `OPENAI_API_KEY` and `GENERATION_MODEL`; skipped otherwise)                                                                                                          |
+
+The Playwright test `release-journey.spec.ts` walks the whole product through the UI: sign-up,
+sign-in, upload of a 3-page PDF, processing to ready, preview, conversation with selected
+documents, a factual question, citation and cited page, a follow-up, an unsupported question,
+a replacement with a changed value (later answers cite only version 2), deletion with its
+conversations, sign-out, and a second account that sees none of it.
+
+### Evaluation results
+
+Two different things are reported here; only the second would measure answer quality.
+
+- **Mocked RAG evaluation** (real retrieval, validation and storage; a heuristic stand-in model):
+  8/8 cases pass — positive fact with page, unsupported question, table numeric value,
+  conflicting documents, embedded malicious instructions, special-token text, replaced version,
+  cross-account canary. This checks the pipeline, not answer quality.
+- **Live OpenAI (real-model) evaluation: not run.** No API key and generation model were configured during development.
+  `npm run eval:live` reports all 8 cases as **skipped**; there are no real-model results. Real answer accuracy, citation precision and the rate of false abstentions
+  caused by the strict quote check are **unmeasured**.
+- False-abstention risks of the strict validator, from reading the code (not measured): quotes
+  with an ellipsis or a re-joined hyphenated word do not match, and numbers restated in another
+  form ("50k", "50,000.00") fail the number check. A validation failure leads to an abstention
+  rather than an answer. The validator was deliberately not loosened.
+- Passing citation validation does not mean an answer is factually correct: it shows that the
+  quoted text exists in the cited source and overlaps lexically with the claim.
+
+## Engineering trade-offs
+
+- **Lifecycle consistency over history retention.** Replacing or deleting a document deletes
+  every conversation that used it. Stored answers therefore never point at content that no
+  longer exists, at the cost of losing that history. The UI says so before the user confirms.
+- **PDFs in PostgreSQL** instead of object storage: one transaction covers bytes, chunks and
+  pointers, and local deployment stays simple; it costs database size and API memory during
+  uploads.
+- **Exact vector search** (no ANN index): correct and simple at per-account scale (20 documents);
+  large libraries would need an index.
+- **No streaming:** an answer is shown only after validation and the lifecycle re-check, so users
+  wait for the whole answer (with honest progress and a cancel button).
+- **Strict citations:** all-or-nothing validation prefers an abstention to a partly unsupported
+  answer.
+- **PostgreSQL job queue** instead of Redis: fewer services and transactional enqueueing.
+
+## Known limitations and product risks
+
+- **Live model quality is unmeasured** (live evaluation not run). Treat answers as unverified until the live
+  evaluation has been run with the intended model.
+- Citation validation proves that quotes exist and overlap lexically with claims, not that the
+  claims follow from them. Answers are not guaranteed to be free of hallucination.
+- Prompt injection is reduced (no tools, fenced untrusted evidence, server-built citations, a
+  fixed abstention text, the lexical support check) but not ruled out: a document can still try
+  to steer an answer's wording within its own quoted content.
+- Without an API key nothing new can be processed or answered (503, explained in the UI).
+  Documents uploaded while a key was configured but not yet processed stay queued until the
+  worker has a key again. The API decides from its own `OPENAI_API_KEY`; Compose gives the API
+  and the worker the same value, but a split deployment must keep them consistent.
+- PDF extraction is heuristic: two-cell tables, pages mixing columns and tables, rotated text
+  and scans (no OCR) are not reliably handled; warnings say so.
+- The library's search and status filter cover loaded pages only (the API has no search).
+- The cited passage is not highlighted on the PDF page (no reliable positions); its exact text is
+  shown beside it.
+- Rate-limit counters are in memory per API process. Sign-up reveals whether an email is
+  registered; there is no email verification or password reset.
+- Deletion cannot remove copies in database backups or WAL, data already sent to the provider,
+  or files users downloaded.
+- Browser tests run in Chromium only; paging beyond the first page of documents or conversations
+  is not covered by a browser test.
+- Building the web image downloads the Geist font once from Google Fonts (`next/font/google`).
+  Browsers never contact Google, but offline builds need that access.
+
+## Features intentionally excluded
+
+OCR, streaming answers, sharing and teams, email verification and password reset, an automatic
+"search all documents" mode (the scope is always explicit), passage highlighting in the PDF, ANN
+indexes, object storage, multiple AI providers, confidence scores, and any prebuilt
+chat-with-documents product.
+
+## AI-assisted development
+
+Built with Claude Code (Opus 5.5) under the rules in [AGENTS.md](AGENTS.md) and
+[CLAUDE.md](CLAUDE.md): one phase at a time from the specification in `docs/01`–`docs/09`, owner
+review before every commit, no fabricated test output, and every genuine AI mistake recorded in
+[docs/10-ai-development-log.md](docs/10-ai-development-log.md) with how it was caught. Each phase
+also had an independent review (`/code-review` or a review subagent). The most instructive
+mistakes, each now covered by a regression test, are explained in the
+["Selected AI mistakes" section of docs/10](docs/10-ai-development-log.md#selected-ai-mistakes):
+an open redirect after sign-in, an Idempotency-Key dropped by the web proxy, a stale request able
+to complete another request's idempotency key, a privilege revocation that did nothing, and
+deleted conversations still shown after a replacement.
+
+## Deployment
+
+There is no hosted deployment. To deploy on a single VM: install Docker; set `.env` with strong
+passwords, `OPENAI_API_KEY`, `GENERATION_MODEL` and `WEB_ORIGIN=https://your-domain`; run
+`docker compose up --build --wait`; and put a TLS-terminating reverse proxy (for example Caddy or
+nginx) in front of `127.0.0.1:3000`. HTTPS is required in production (secure cookies; the API
+refuses a plain-HTTP origin outside loopback). Back up the `db-data` volume, which holds all
+documents. Never deploy `compose.e2e.yaml`: it is a test-only stub.
+
+## Host development
 
 ```sh
 npm ci
@@ -82,68 +356,38 @@ npm run dev:web                 # web on :3000 (separate terminal)
 npm run dev:worker              # optional; needs DATABASE_URL for doclens_worker
 ```
 
-The web `dev`/`start` scripts and the Docker image all load `apps/web/preload.ts`, which records
-the real client IP; `.env.example` sets `TRUST_PROXY_HOPS=1` because the host API sits behind
-the web proxy. Logs are JSON; pipe through `npx pino-pretty`.
+Logs are JSON; pipe them through `npx pino-pretty`. Design records:
+[architecture](docs/02-architecture.md), [database](docs/03-database-design.md),
+[API](docs/04-api-contracts.md), [RAG](docs/05-rag-design.md), [security](docs/06-security.md),
+[UI](docs/07-ui-ux-design.md). Submission checklist and demo script:
+[docs/11-submission.md](docs/11-submission.md).
 
-## Scripts
+## Final verification
 
-| Command                             | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `npm run lint`                      | Generates the Prisma client, then ESLint (strict type-checked; Next.js, React hooks and jsx-a11y rules for the web app)                                                                                                                                                                                                                                                                                                                                     |
-| `npm run format:check`              | Prettier                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `npm run typecheck`                 | `tsc --noEmit` in every workspace                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `npm test`                          | Unit tests (no database)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `npm run test:integration`          | API integration tests against real PostgreSQL + pgvector. By default they start their own throwaway `pgvector/pgvector:1.0.0-pg18` container (needs Docker) and remove it afterwards. To use an existing **disposable** cluster instead, set `TEST_DATABASE_URL` (privileged URL) and `TEST_DATABASE_DISPOSABLE=true`; the tests refuse clusters that contain other databases, because they reset the cluster-wide `doclens_app`/`doclens_worker` passwords |
-| `npm run test:e2e`                  | Playwright browser tests (1440, 1024 and 390 px; axe accessibility; CSP) against a running stack at `http://localhost:3000` started with `compose.e2e.yaml` (first run `npx playwright install chromium`). `CAPTURE_SCREENSHOTS=1` also writes review screenshots to `docs/screenshots/`                                                                                                                                                                    |
-| `npm run eval:live -w @doclens/api` | Opt-in RAG evaluation against real OpenAI with synthetic documents (needs `OPENAI_API_KEY`, `GENERATION_MODEL`; skipped otherwise)                                                                                                                                                                                                                                                                                                                          |
-| `npm run build`                     | Builds contracts, API (incl. Prisma client) and web                                                                                                                                                                                                                                                                                                                                                                                                         |
+Release run on 2026-12-13 (Linux, Node 26.13.1, Docker 29.9). A clean install (`node_modules` and
+all build output deleted, then `npm ci`) was verified earlier the same day with no warnings and
+`npm audit` reporting 0 vulnerabilities. After the final corrections every result below was
+actually observed:
 
-## Verification (2026-12-13, Linux, Node 26.13.1, Docker 29.9)
-
-Actually run locally for Phase 6, after a clean `npm ci`:
-
-- `npm run format:check`, `lint`, `typecheck`, `build`; `npm audit` (0 vulnerabilities); Gitleaks
-  on the staged tree and history: all passed.
-- `npm test`: 244 passed (contracts 10, API 176, web 58).
-- `npm run test:integration` (self-provisioned pgvector container): 188/188 passed, including
-  conversations (including rename), retrieval scope, citation validation, injection cases, lifecycle races at commit,
-  idempotency, cancellation, deadline, limits and log hygiene.
-- **Mocked RAG evaluation** (real pipeline, heuristic stand-in model): 8/8 cases passed (see
-  `apps/api/reports/rag-eval-mocked.md` after running). This checks retrieval, scope, validation
-  and storage, not answer quality.
-- **Live provider evaluation: not run** (no OpenAI API key available); `npm run eval:live` reports
-  8 skipped.
-- Fresh `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all healthy; no
-  migration secrets in api/worker; `upload-smoke.sh`, `ask-smoke.sh` (grounded answer with a
-  citation to page 2, idempotent replay, dependent conversation removed on document delete) and
-  `oversize-check.sh` passed through the web proxy; no document text in logs; worker exits 0.
-  Without a provider key the stack starts and asking returns 503 immediately.
-
-- `npm run test:e2e` (Playwright, Chromium) against the fresh Compose e2e stack: 17/17 passed —
-  sign-up validation and password reveal, protected routes and return-to, unsafe `next` targets,
-  failed sign-out, session expiry, cross-account cache isolation, failed processing with retry,
-  the full upload → preview → ask → citation → page → follow-up → retry with the same
-  Idempotency-Key → rename → replace → delete workflow (no CSP violations), abstention, a
-  conversation removed while open, axe WCAG 2.1 AA checks, keyboard use, CSP and cache headers,
-  and 1024 px / 390 px layouts without horizontal overflow. Screenshots: `docs/screenshots/`.
-
-The GitHub Actions workflow has not run yet; it will on the first push.
-
-## Known limitations
-
-- Building the web app (`npm run build`, the Docker `web-build` stage, CI) downloads the Geist font
-  from Google Fonts once via `next/font/google`; the font is then self-hosted, so browsers never
-  contact Google. Offline or egress-restricted builds need network access to
-  `fonts.googleapis.com`/`fonts.gstatic.com`.
-- Rate-limit counters are in memory per API process (see docs/06 Phase 3 amendments).
-- Signup reveals whether an email is registered (409); there is no email verification or
-  password reset.
-- Citation validation proves that quotes exist in the cited chunks and share words/numbers with
-  each claim; it does not prove entailment. A model can still misread evidence.
-- No live-model evaluation has been run yet; answer quality with a real model is unmeasured.
-- PDF extraction is heuristic: two-cell tables, complex multi-column pages mixed with tables,
-  rotated text and scanned pages (no OCR) are not reliably interpreted; warnings say so.
-- PDFs are stored in PostgreSQL and buffered in API memory during upload (MVP trade-off).
-- Deleting a document cannot remove copies in database backups/WAL, data already sent to the
-  embedding provider, or files users downloaded (docs/06 Phase 4 amendments).
+- `npm run format:check`, `lint`, `typecheck`, `build`: passed.
+- `npm test`: 245 passed (contracts 10, API 177, web 58).
+- `npm run test:integration` (self-provisioned pgvector container, runtime roles): 190/190
+  passed. This includes the **mocked** RAG evaluation (8/8, stand-in model), the refusal of
+  uploads, replacements and retries without a provider, and the commit-time lock timeout
+  returning a retryable 503 with nothing stored.
+- `npm run eval:live -w @doclens/api` (**real model**): **8 skipped**, because no generation model
+  is configured. There are no real-model results.
+- `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all services healthy;
+  `upload-smoke.sh` and `ask-smoke.sh` passed through the web proxy; no document text in the
+  service logs. (`oversize-check.sh` and the migration-credential check passed in the earlier
+  run the same day.)
+- `npm run test:e2e`: 19/19 passed (desktop 1440 px, tablet 1024 px, phone 390 px), including
+  the release journey and the "no AI provider configured" upload message.
+- `docker compose up --build --wait` with `OPENAI_API_KEY` and `GENERATION_MODEL` empty: healthy;
+  an upload returned `503 PROVIDER_UNAVAILABLE` with the configuration message and created
+  nothing; readiness OK; the API and worker logged that the key is not set.
+- Fresh clone with only `.env` filled (earlier run the same day, no key): migrations ran,
+  pgvector 1.0.0 installed, API connected as `doclens_app` and worker as `doclens_worker`
+  (neither superuser nor BYPASSRLS), data and session survived `docker compose down` and `up`.
+- Gitleaks on the working tree and on the full history: no leaks.
+- **GitHub Actions: not run** (nothing pushed). No CI result exists yet.
