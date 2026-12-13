@@ -48,11 +48,16 @@ jobs:
       - run: npm run build
 
   compose:
-    name: Docker Compose health
+    name: Docker Compose health and browser end-to-end
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
       - name: Generate throwaway environment
         run: |
           for name in POSTGRES_PASSWORD APP_DB_PASSWORD WORKER_DB_PASSWORD; do
@@ -83,6 +88,17 @@ jobs:
         run: tests/e2e/ask-smoke.sh tests/e2e/fixtures/policy.pdf
       - name: Oversized uploads return 413 through the web proxy
         run: tests/e2e/oversize-check.sh 10
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Browser end-to-end (desktop 1440 px and mobile 390 px, axe, CSP)
+        run: npm run test:e2e
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-results
+          path: tests/test-results/
+          retention-days: 7
       - name: Service logs
         if: failure()
         run: docker compose -f compose.yaml -f compose.e2e.yaml logs --no-color

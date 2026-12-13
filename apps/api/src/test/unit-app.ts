@@ -26,6 +26,7 @@ const unavailableConversationsService: ConversationsService = {
   get: unavailable,
   remove: unavailable,
   ask: unavailable,
+  rename: unavailable,
   replay: unavailable,
 };
 

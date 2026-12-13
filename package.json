@@ -21,10 +21,13 @@
     "test": "npm run test --workspaces",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test:integration": "npm run test:integration -w @doclens/api"
+    "test:integration": "npm run test:integration -w @doclens/api",
+    "test:e2e": "playwright test -c tests/e2e/playwright.config.ts"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.0",
     "@types/node": "26.6.12",
     "eslint": "10.16.0",
     "eslint-config-next": "16.5.1",

@@ -66,6 +66,8 @@ ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=3000
 WORKDIR /app
 COPY --from=web-build --chown=node:node /repo/apps/web/.next/standalone ./
 COPY --from=web-build --chown=node:node /repo/apps/web/.next/static ./apps/web/.next/static
+# Static files (the PDF.js worker copied at build time) are not part of the standalone output.
+COPY --from=web-build --chown=node:node /repo/apps/web/public ./apps/web/public
 # Socket-level X-Forwarded-For handling (see apps/web/src/server/forwarded-for.ts).
 COPY --from=web-build --chown=node:node /repo/apps/web/preload.ts ./apps/web/preload.ts
 COPY --from=web-build --chown=node:node /repo/apps/web/src/server/forwarded-for.ts ./apps/web/src/server/forwarded-for.ts

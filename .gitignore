@@ -11,3 +11,6 @@ coverage/
 .DS_Store
 apps/api/src/generated/
 apps/api/reports/
+apps/web/public/pdf.worker.min.mjs
+test-results/
+playwright-report/

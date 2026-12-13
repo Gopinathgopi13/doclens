@@ -1,15 +1,16 @@
 # DocLens
 
-Grounded question answering over your own PDF documents. **Status: Phase 5 (RAG engine and
-conversations).** Accounts, sessions, PDF upload/replace/delete, background ingestion and grounded
-question answering with server-validated citations work end to end through the API. The real UI
-is not implemented yet; see [docs/09-implementation-plan.md](docs/09-implementation-plan.md).
+Grounded question answering over your own PDF documents. **Status: Phase 6 (frontend).** Sign-up and
+sign-in, an overview, the document library (upload, processing status, preview, replace, retry,
+delete), conversations (rename, delete, history) and grounded answers with an evidence inspector
+and authenticated PDF viewer work end to end in the browser; see
+[docs/09-implementation-plan.md](docs/09-implementation-plan.md).
 
 ## What exists today
 
 | Piece                              | Location                                                                     | Notes                                                                                                                                                                              |
 | ---------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Web (Next.js App Router, Tailwind) | `apps/web`                                                                   | Minimal page; same-origin proxy at `/api/v1/*` → API (streams uploads/PDFs, forwards `Idempotency-Key`); socket-level `X-Forwarded-For` handling                                   |
+| Web (Next.js App Router, Tailwind) | `apps/web`                                                                   | Sign-in, document library, chat with evidence inspector and PDF page viewer; nonce-based CSP; same-origin proxy at `/api/v1/*` → API                                               |
 | API (Express 5)                    | `apps/api/src/server.ts`                                                     | Health, auth, Origin-based CSRF check, rate limits, request ids, central errors, redacted JSON logs                                                                                |
 | Documents                          | `apps/api/src/modules/documents`                                             | Upload, list, preview, replace, retry, discard, hard delete; quotas, upload deadlines and admission control                                                                        |
 | Ingestion worker                   | `apps/api/src/workers/ingestion-worker.ts`, `apps/api/src/modules/ingestion` | Separate container as `doclens_worker`: leased PostgreSQL job queue, PDF.js extraction in worker threads, token-aware chunking, OpenAI embeddings, fenced atomic publication       |
@@ -94,18 +95,19 @@ the web proxy. Logs are JSON; pipe through `npx pino-pretty`.
 | `npm run typecheck`                 | `tsc --noEmit` in every workspace                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `npm test`                          | Unit tests (no database)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `npm run test:integration`          | API integration tests against real PostgreSQL + pgvector. By default they start their own throwaway `pgvector/pgvector:1.0.0-pg18` container (needs Docker) and remove it afterwards. To use an existing **disposable** cluster instead, set `TEST_DATABASE_URL` (privileged URL) and `TEST_DATABASE_DISPOSABLE=true`; the tests refuse clusters that contain other databases, because they reset the cluster-wide `doclens_app`/`doclens_worker` passwords |
+| `npm run test:e2e`                  | Playwright browser tests (1440, 1024 and 390 px; axe accessibility; CSP) against a running stack at `http://localhost:3000` started with `compose.e2e.yaml` (first run `npx playwright install chromium`). `CAPTURE_SCREENSHOTS=1` also writes review screenshots to `docs/screenshots/`                                                                                                                                                                    |
 | `npm run eval:live -w @doclens/api` | Opt-in RAG evaluation against real OpenAI with synthetic documents (needs `OPENAI_API_KEY`, `GENERATION_MODEL`; skipped otherwise)                                                                                                                                                                                                                                                                                                                          |
 | `npm run build`                     | Builds contracts, API (incl. Prisma client) and web                                                                                                                                                                                                                                                                                                                                                                                                         |
 
-## Verification (2026-12-11, Linux, Node 26.13.1, Docker 29.9)
+## Verification (2026-12-13, Linux, Node 26.13.1, Docker 29.9)
 
-Actually run locally for Phase 5, after a clean `npm ci`:
+Actually run locally for Phase 6, after a clean `npm ci`:
 
 - `npm run format:check`, `lint`, `typecheck`, `build`; `npm audit` (0 vulnerabilities); Gitleaks
   on the staged tree and history: all passed.
-- `npm test`: 202 passed (contracts 10, API 176, web 16).
-- `npm run test:integration` (self-provisioned pgvector container): 187/187 passed, including
-  conversations, retrieval scope, citation validation, injection cases, lifecycle races at commit,
+- `npm test`: 244 passed (contracts 10, API 176, web 58).
+- `npm run test:integration` (self-provisioned pgvector container): 188/188 passed, including
+  conversations (including rename), retrieval scope, citation validation, injection cases, lifecycle races at commit,
   idempotency, cancellation, deadline, limits and log hygiene.
 - **Mocked RAG evaluation** (real pipeline, heuristic stand-in model): 8/8 cases passed (see
   `apps/api/reports/rag-eval-mocked.md` after running). This checks retrieval, scope, validation
@@ -118,14 +120,25 @@ Actually run locally for Phase 5, after a clean `npm ci`:
   `oversize-check.sh` passed through the web proxy; no document text in logs; worker exits 0.
   Without a provider key the stack starts and asking returns 503 immediately.
 
+- `npm run test:e2e` (Playwright, Chromium) against the fresh Compose e2e stack: 17/17 passed —
+  sign-up validation and password reveal, protected routes and return-to, unsafe `next` targets,
+  failed sign-out, session expiry, cross-account cache isolation, failed processing with retry,
+  the full upload → preview → ask → citation → page → follow-up → retry with the same
+  Idempotency-Key → rename → replace → delete workflow (no CSP violations), abstention, a
+  conversation removed while open, axe WCAG 2.1 AA checks, keyboard use, CSP and cache headers,
+  and 1024 px / 390 px layouts without horizontal overflow. Screenshots: `docs/screenshots/`.
+
 The GitHub Actions workflow has not run yet; it will on the first push.
 
 ## Known limitations
 
+- Building the web app (`npm run build`, the Docker `web-build` stage, CI) downloads the Geist font
+  from Google Fonts once via `next/font/google`; the font is then self-hosted, so browsers never
+  contact Google. Offline or egress-restricted builds need network access to
+  `fonts.googleapis.com`/`fonts.gstatic.com`.
 - Rate-limit counters are in memory per API process (see docs/06 Phase 3 amendments).
 - Signup reveals whether an email is registered (409); there is no email verification or
   password reset.
-- No CSP and no real UI yet (Phase 6).
 - Citation validation proves that quotes exist in the cited chunks and share words/numbers with
   each claim; it does not prove entailment. A model can still misread evidence.
 - No live-model evaluation has been run yet; answer quality with a real model is unmeasured.

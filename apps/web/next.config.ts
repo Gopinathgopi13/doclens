@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
   outputFileTracingRoot: path.join(import.meta.dirname, '../..'),
   poweredByHeader: false,
   reactStrictMode: true,
-  // Baseline headers only. A nonce-based CSP lands with the real UI (docs/06, Phase 6).
+  // Baseline headers for every response; the nonce-based CSP for pages is set in src/proxy.ts.
   headers: () =>
     Promise.resolve([
       {

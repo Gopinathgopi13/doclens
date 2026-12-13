@@ -9,7 +9,7 @@ import {
   listMessagesResponseSchema,
 } from '@doclens/contracts';
 import type pg from 'pg';
-import type request from 'supertest';
+import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WEB_ORIGIN } from '../../test/app-helpers.js';
 import { poolFor } from '../../test/db-helpers.js';
@@ -108,6 +108,39 @@ describe('conversation management', () => {
     expect((await authed(ctx.app, cookie).get(`/api/v1/conversations?cursor=${bad}`)).status).toBe(
       400,
     );
+  });
+
+  it('renames a conversation; validates the title; other users get 404', async () => {
+    const cookie = await signupCookie(ctx.app);
+    const id = await newConversation(ctx.app, cookie);
+    const renamed = await request(ctx.app)
+      .patch(`/api/v1/conversations/${id}`)
+      .set('Origin', WEB_ORIGIN)
+      .set('Cookie', cookie)
+      .send({ title: '  Coverage questions  ' });
+    expect(renamed.status).toBe(200);
+    expect((renamed.body as { conversation: { title: string } }).conversation.title).toBe(
+      'Coverage questions',
+    );
+    const empty = await request(ctx.app)
+      .patch(`/api/v1/conversations/${id}`)
+      .set('Origin', WEB_ORIGIN)
+      .set('Cookie', cookie)
+      .send({ title: '   ' });
+    expect(empty.status).toBe(400);
+    const intruder = await signupCookie(ctx.app);
+    const foreign = await request(ctx.app)
+      .patch(`/api/v1/conversations/${id}`)
+      .set('Origin', WEB_ORIGIN)
+      .set('Cookie', intruder)
+      .send({ title: 'Mine now' });
+    expect(foreign.status).toBe(404);
+    const crossSite = await request(ctx.app)
+      .patch(`/api/v1/conversations/${id}`)
+      .set('Origin', 'https://evil.example')
+      .set('Cookie', cookie)
+      .send({ title: 'x' });
+    expect(crossSite.status).toBe(403);
   });
 
   it('paginates conversations without skipping rows updated in the same millisecond', async () => {

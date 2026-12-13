@@ -27,5 +27,7 @@ services:
       OPENAI_BASE_URL: http://openai-stub:8080/v1
       OPENAI_ALLOW_INSECURE_BASE_URL: 'true'
       GENERATION_MODEL: test-stub-model
+      # The browser suite creates many accounts from one IP (test-only; default is 30/15 min).
+      AUTH_RATE_LIMIT_PER_IP: ${AUTH_RATE_LIMIT_PER_IP:-500}
     depends_on:
       openai-stub: { condition: service_started }

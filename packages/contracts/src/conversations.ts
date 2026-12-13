@@ -58,6 +58,10 @@ export const createConversationRequestSchema = z.strictObject({
 });
 export const conversationResponseSchema = z.object({ conversation: conversationSchema });
 
+export const renameConversationRequestSchema = z.strictObject({
+  title: z.string().trim().min(1).max(200),
+});
+
 /** Messages newest first; pass nextCursor to page further back in history. */
 export const listMessagesQuerySchema = z.strictObject(pageQuery);
 export const listMessagesResponseSchema = z.object({

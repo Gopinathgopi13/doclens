@@ -29,6 +29,7 @@ import {
   lockConversation,
   messagesByIds,
   recentQuestions,
+  renameConversation,
   type Keyset,
 } from './conversations.repository.js';
 
@@ -236,6 +237,14 @@ export function createConversationsService(options: ConversationsServiceOptions)
           nextCursor: page.next ? encodeKeyset(page.next) : null,
         };
       });
+    },
+
+    async rename(ownerId: string, conversationId: string, title: string): Promise<Conversation> {
+      const renamed = await withOwner(prisma, ownerId, (tx) =>
+        renameConversation(tx, conversationId, title),
+      );
+      if (!renamed) throw notFound();
+      return renamed;
     },
 
     async remove(ownerId: string, conversationId: string): Promise<void> {

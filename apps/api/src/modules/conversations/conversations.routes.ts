@@ -3,6 +3,7 @@ import {
   createConversationRequestSchema,
   listConversationsQuerySchema,
   listMessagesQuerySchema,
+  renameConversationRequestSchema,
 } from '@doclens/contracts';
 import { Router, type Request, type RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -138,6 +139,12 @@ export function conversationsRouter({
         query.cursor,
       ),
     );
+  });
+
+  router.patch('/:id', async (req, res) => {
+    const id = conversationId(req);
+    const body = renameConversationRequestSchema.parse(req.body);
+    res.json({ conversation: await service.rename(authenticatedUser(req).id, id, body.title) });
   });
 
   router.delete('/:id', async (req, res) => {

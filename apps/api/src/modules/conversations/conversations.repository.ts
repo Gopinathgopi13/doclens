@@ -75,6 +75,19 @@ export async function listConversations(
   };
 }
 
+export async function renameConversation(
+  tx: OwnerTransaction,
+  id: string,
+  title: string,
+): Promise<Conversation | null> {
+  const rows = await tx.$queryRaw<ConversationRow[]>`
+    -- A rename is not activity: updated_at (recency order, cursors) stays unchanged.
+    UPDATE conversations SET title = ${title}
+    WHERE id = ${id}::uuid
+    RETURNING id, title, created_at, updated_at, '' AS updated_key`;
+  return rows[0] ? toConversation(rows[0]) : null;
+}
+
 /** Lock order: owner advisory lock (taken by the caller) → conversation row. */
 export async function lockConversation(
   tx: OwnerTransaction,

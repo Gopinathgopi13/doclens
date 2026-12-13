@@ -15,6 +15,8 @@ export default defineConfig(
     '**/coverage/',
     '**/next-env.d.ts',
     'apps/api/src/generated/',
+    // Copied PDF.js worker (third-party, minified).
+    'apps/web/public/pdf.worker.min.mjs',
   ]),
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
@@ -40,6 +42,10 @@ export default defineConfig(
   {
     files: [WEB],
     settings: { next: { rootDir: 'apps/web' } },
+    rules: {
+      // React event props like onClick={() => setOpen(true)} are void-returning by design.
+      '@typescript-eslint/no-confusing-void-expression': ['error', { ignoreArrowShorthand: true }],
+    },
   },
   prettier,
 );
