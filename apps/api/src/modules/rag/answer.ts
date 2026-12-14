@@ -55,7 +55,7 @@ export async function answerQuestion(
     retrieveCandidates(
       tx,
       input.scope.map((s) => s.versionId),
-      { text: input.question, vector },
+      { text: input.question, vector, space: deps.embeddings },
       deps.config.candidatesPerList,
     ),
   );

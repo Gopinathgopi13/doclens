@@ -51,6 +51,11 @@ describe('OpenAI generation provider', () => {
       'temperature',
     );
     expect(fetchImpl.mock.calls[0]?.[0]).toBe('https://llm.example/v1/chat/completions');
+    const legacy = vi.fn<typeof fetch>(() => Promise.resolve(completion(JSON.stringify(answer))));
+    await provider(legacy, { maxTokensField: 'max_tokens' }).generate(messages, signal());
+    const legacyBody = JSON.parse(legacy.mock.calls[0]?.[1]?.body as string) as object;
+    expect(legacyBody).toMatchObject({ max_tokens: 500 });
+    expect(legacyBody).not.toHaveProperty('max_completion_tokens');
   });
 
   it.each([401, 403])('fails immediately on HTTP %i without retrying', async (status) => {

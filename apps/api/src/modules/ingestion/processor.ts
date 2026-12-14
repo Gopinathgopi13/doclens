@@ -27,7 +27,8 @@ export interface ProcessorDeps {
   logger: Logger;
 }
 
-export type JobOutcome = 'published' | 'retry_scheduled' | 'failed' | 'released' | 'gone' | 'stale';
+export type JobOutcome =
+  'published' | 'reembedded' | 'retry_scheduled' | 'failed' | 'released' | 'gone' | 'stale';
 
 class LeaseLostError extends Error {
   constructor() {
@@ -88,6 +89,26 @@ export async function processJob(
   }, config.heartbeatMs);
 
   try {
+    if (job.kind === 'reembed') {
+      // Same chunks, new vectors: no PDF parsing, and the version stays ready (and answerable
+      // with its previous vectors by an API still on the old model) until the atomic swap.
+      const stored = await queue.loadChunks(job);
+      if (!stored) return 'stale';
+      const vectors = await embedAll(
+        deps.provider,
+        stored.map((c) => c.text),
+        { batchSize: config.embeddingBatchSize, concurrency: config.embeddingConcurrency, signal },
+      );
+      signal.throwIfAborted();
+      const committed = await queue.commitReembedding(job, {
+        chunks: stored.map((chunk, i) => ({ id: chunk.id, embedding: vectors[i] ?? [] })),
+        embeddingModel: deps.provider.model,
+        embeddingDimensions: deps.provider.dimensions,
+      });
+      log.info({ outcome: committed, kind: job.kind, chunks: stored.length }, 'job finished');
+      return fromFence(committed, 'reembedded');
+    }
+
     const marked = await queue.markProcessing(job);
     if (marked !== 'ok') return marked;
     const bytes = await queue.loadSource(job);
@@ -136,7 +157,7 @@ export async function processJob(
     const { code, transient } = classify(error, deadline.aborted);
     const status = error instanceof EmbeddingProviderError ? error.status : undefined;
     if (status === 401 || status === 403) {
-      log.error({ status }, 'embedding provider rejected the credentials; check OPENAI_API_KEY');
+      log.error({ status }, 'embedding provider rejected the credentials; check the embedding key');
     }
     const retry = transient && job.attempts < config.maxAttempts;
     const retryInMs = retry
@@ -144,7 +165,7 @@ export async function processJob(
       : null;
     // Only the classification is logged: never document content or provider responses.
     log.warn(
-      { code, transient, retryInMs, errorName: (error as Error).name },
+      { kind: job.kind, code, transient, retryInMs, errorName: (error as Error).name },
       'job attempt failed',
     );
     return fromFence(

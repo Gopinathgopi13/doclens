@@ -80,8 +80,6 @@ export function buildIntegrationApp(
     conversationsService: createConversationsService({
       prisma,
       rag: ragDeps,
-      // Retrieval only uses versions embedded with the configured model: the provider's own.
-      embeddingModel: ragDeps?.embeddings.model ?? TEST_EMBEDDING_MODEL,
       historyQuestions: 4,
       staleRequestMs: 60_000,
       logger,

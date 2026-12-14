@@ -54,7 +54,8 @@ document and throwaway test accounts.
 ### Prerequisites
 
 - Docker with Compose v2 (tested with Docker 29.9).
-- For real use, an OpenAI API key and a chat model with structured-output support. Without them
+- For real use, an AI provider: an embedding model and a chat model with structured-output
+  support, from any OpenAI-compatible service (see [AI providers](#ai-providers)). Without them
   the stack still starts and existing documents stay readable, but uploads, replacements,
   retries and questions are refused with a 503 that the UI explains.
 - For host development and tests only: Node 26.13+ with its bundled npm 11.20+.
@@ -64,7 +65,7 @@ document and throwaway test accounts.
 ```sh
 cp .env.example .env
 # Fill POSTGRES_PASSWORD, APP_DB_PASSWORD and WORKER_DB_PASSWORD, e.g. each with: openssl rand -hex 24
-# For real use also set OPENAI_API_KEY and GENERATION_MODEL
+# For real use also configure the AI provider (see "AI providers"), e.g. OPENAI_API_KEY and GENERATION_MODEL
 docker compose up --build --wait
 ```
 
@@ -88,23 +89,64 @@ docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
 All configuration is in `.env` (git-ignored; template in [.env.example](.env.example)). The
 API and worker validate it with Zod at startup and refuse to start on invalid values.
 
-| Variable                                                   | Required         | Purpose                                                                                                                                  |
-| ---------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `POSTGRES_PASSWORD`                                        | yes              | Password of the migration/owner role (used only by the `db` and `migrate` services)                                                      |
-| `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`                    | yes (≥ 16 chars) | Passwords of the restricted runtime roles `doclens_app` (API) and `doclens_worker` (worker)                                              |
-| `OPENAI_API_KEY`                                           | for real use     | Embeddings (worker) and answers (API). Without it, uploads, replacements, retries and questions are refused with 503 (and a log warning) |
-| `GENERATION_MODEL`                                         | for answers      | Chat model name, chosen explicitly (no default)                                                                                          |
-| `OPENAI_BASE_URL`, `EMBEDDING_MODEL`                       | no               | Defaults `https://api.openai.com/v1` and `text-embedding-3-small` (must produce 1536 dimensions)                                         |
-| `WEB_ORIGIN`, `WEB_PORT`                                   | no               | The origin opened in the browser (CSRF check, cookie `Secure` flag); default `http://localhost:3000`                                     |
-| `DOC_MAX_BYTES`, `DOC_MAX_PAGES`, `DOC_MAX_PER_ACCOUNT`, … | no               | Upload and quota limits; defaults are listed in `.env.example`                                                                           |
-| `CHAT_DEADLINE_MS`, `GENERATION_TEMPERATURE`, `LOG_LEVEL`  | no               | Answer deadline (60 s), model temperature, log level                                                                                     |
+| Variable                                                                                                          | Required         | Purpose                                                                                                                                                                                         |
+| ----------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POSTGRES_PASSWORD`                                                                                               | yes              | Password of the migration/owner role (used only by the `db` and `migrate` services)                                                                                                             |
+| `APP_DB_PASSWORD`, `WORKER_DB_PASSWORD`                                                                           | yes (≥ 16 chars) | Passwords of the restricted runtime roles `doclens_app` (API) and `doclens_worker` (worker)                                                                                                     |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL`                                                                               | for real use     | Shared key and URL for both AI roles (default URL `https://api.openai.com/v1`). Without an embedding key, uploads, replacements, retries and questions are refused with 503 (and a log warning) |
+| `EMBEDDING_API_KEY`, `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, `EMBEDDING_SEND_DIMENSIONS` | no               | Embedding service (falls back to the shared key/URL), model (default `text-embedding-3-small`), vector length (default 1536, up to 16,000) and whether to send `dimensions`                     |
+| `GENERATION_API_KEY`, `GENERATION_BASE_URL`                                                                       | no               | Answer service, if different (falls back to the shared key/URL)                                                                                                                                 |
+| `GENERATION_MODEL`                                                                                                | for answers      | Chat model name, chosen explicitly (no default)                                                                                                                                                 |
+| `GENERATION_MAX_TOKENS_FIELD`                                                                                     | no               | `max_completion_tokens` (default) or `max_tokens` for servers that only know the older name                                                                                                     |
+| `WEB_ORIGIN`, `WEB_PORT`                                                                                          | no               | The origin opened in the browser (CSRF check, cookie `Secure` flag); default `http://localhost:3000`                                                                                            |
+| `DOC_MAX_BYTES`, `DOC_MAX_PAGES`, `DOC_MAX_PER_ACCOUNT`, …                                                        | no               | Upload and quota limits; defaults are listed in `.env.example`                                                                                                                                  |
+| `CHAT_DEADLINE_MS`, `GENERATION_TEMPERATURE`, `LOG_LEVEL`                                                         | no               | Answer deadline (60 s), model temperature, log level                                                                                                                                            |
 
 In production (`NODE_ENV=production`, as Compose sets it) the API refuses a plain-HTTP provider
-URL and a plain-HTTP `WEB_ORIGIN`, except on loopback.
+URL and a plain-HTTP `WEB_ORIGIN`, except on loopback. `OPENAI_ALLOW_INSECURE_BASE_URL=true`
+additionally allows plain HTTP to a private service name or `host.docker.internal` (a model
+server on the Docker host); public host names are always refused.
 
-**External processing:** with a key, the worker sends extracted document text to the provider
-for embeddings, and the API sends each question with up to 8 document excerpts for answer
-generation. The provider's retention policy applies. The UI states this under the question box.
+### AI providers
+
+DocLens talks to AI services over the OpenAI-compatible HTTP API (`/embeddings` and
+`/chat/completions` with strict JSON-schema output), not a vendor SDK, so it works with any
+service that offers that API, hosted or local. Embeddings and answers are configured separately
+and may come from different services. Requirements:
+
+- **Embedding model:** any model; set `EMBEDDING_DIMENSIONS` to the length of the vectors it
+  returns (up to 16,000).
+- **Answer model:** a chat model that supports `response_format` with a strict `json_schema`.
+  Switching it needs nothing else: nothing stored depends on it.
+
+**Switching the embedding model needs no re-upload.** Each document records the embedding
+model and vector length it was indexed with. When the worker runs with a different setting, it
+re-indexes stored documents in the background (new uploads are still processed first): it
+embeds the already-extracted passages again (the PDF is not parsed again), then swaps the new
+vectors in for the whole document in one transaction. Passages, conversations and citations are
+unchanged. Until a document has been re-indexed, a question about it returns "being
+re-indexed, try again in a few minutes"; if re-indexing fails (for example a rejected key), the
+document stays answerable with the previous setting and the worker logs the reason. Re-indexing
+sends every document's text to the new embedding service again, which costs money with a
+hosted service. The API and the worker must use the same embedding setting.
+
+| Setup                     | Settings (in `.env`)                                                                                                                                                                                                                                                              | Status                                        |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| OpenAI for both           | `OPENAI_API_KEY`, `GENERATION_MODEL`                                                                                                                                                                                                                                              | Designed for; not run live (no credits)       |
+| Ollama (local) for both   | `OPENAI_API_KEY=ollama` (any non-empty value), `OPENAI_BASE_URL=http://127.0.0.1:11434/v1` (host development) or `http://host.docker.internal:11434/v1` with `OPENAI_ALLOW_INSECURE_BASE_URL=true` (Compose), `EMBEDDING_MODEL=qwen3-embedding:4b`, `GENERATION_MODEL=qwen2.5:7b` | Evaluated, see [results](#evaluation-results) |
+| Claude for answers        | `GENERATION_BASE_URL=https://api.anthropic.com/v1/`, `GENERATION_API_KEY` (Claude Console key), `GENERATION_MODEL=claude-opus-5-5`, `GENERATION_TEMPERATURE=omit`; embeddings from another service, because Anthropic offers no embedding API                                     | Not run                                       |
+| Other compatible services | Gemini, OpenRouter, vLLM, LM Studio and others offer OpenAI-compatible endpoints; set the URL, key and models                                                                                                                                                                     | Not run                                       |
+
+Notes: Anthropic describes its OpenAI-compatible endpoint as intended for testing and comparing
+models, and newer Claude models reject `temperature` other than the default (hence `omit`). For
+Ollama under Compose, Ollama must listen on an address the containers can reach
+(`OLLAMA_HOST=0.0.0.0`), which also exposes it to your network; restrict it with a firewall.
+The live evaluation uses the same settings: `npm run eval:live -w @doclens/api`.
+
+**External processing:** the worker sends extracted document text to the embedding service, and
+the API sends each question to the embedding service and, with up to 8 document excerpts, to the
+generation service. Each service's retention policy applies; a local model keeps everything on
+your machine. The UI states this under the question box.
 
 ## Architecture
 
@@ -114,9 +156,9 @@ flowchart LR
   W -->|internal network| A[api: Express 5<br/>as doclens_app]
   A --> P[(PostgreSQL 18 + pgvector<br/>RLS, PDFs, chunks, jobs)]
   K[worker: ingestion<br/>as doclens_worker] --> P
-  K -->|document text| E[OpenAI embeddings]
+  K -->|document text| E[Embedding service<br/>OpenAI-compatible API]
   A -->|question| E
-  A -->|question + up to 8 excerpts| G[OpenAI chat model]
+  A -->|question + up to 8 excerpts| G[Chat model service<br/>OpenAI-compatible API]
   M[migrate: one-off<br/>prisma migrate deploy] --> P
 ```
 
@@ -134,7 +176,7 @@ flowchart LR
 | Frontend   | Next.js 16 (App Router), React 19, Tailwind 4, TanStack Query 5, React Hook Form, Radix primitives, PDF.js 6                       |
 | API/worker | Express 5, Zod 4 (contracts shared with the web app), pino (redacted JSON logs), busboy, PDF.js 6 in worker threads, gpt-tokenizer |
 | Data       | PostgreSQL 18, pgvector, PostgreSQL full-text search, Prisma 7 (schema, migrations, client) plus parameterized raw SQL             |
-| AI         | OpenAI `text-embedding-3-small` (1536 dimensions) and a configured chat model, called with plain `fetch`                           |
+| AI         | Any OpenAI-compatible embedding and chat services (default OpenAI `text-embedding-3-small`), called with plain `fetch`             |
 | Tooling    | npm workspaces, TypeScript 6 (strict), ESLint 10, Prettier, Vitest 5, Playwright 1.66 with axe, Gitleaks, Docker Compose           |
 
 ### Project structure
@@ -246,7 +288,7 @@ claim token stops a stale request from completing a key that another request too
 | `npm run test:integration`                                       | API tests against real PostgreSQL + pgvector as the runtime roles. Starts its own throwaway container (needs Docker); with `TEST_DATABASE_URL` it only accepts a disposable cluster (`TEST_DATABASE_DISPOSABLE=true`) |
 | `npm run test:e2e`                                               | Playwright (Chromium) at 1440, 1024 and 390 px against a running `compose.e2e.yaml` stack (run `npx playwright install chromium` first). `CAPTURE_SCREENSHOTS=1` refreshes `docs/screenshots/`                        |
 | `tests/e2e/upload-smoke.sh`, `ask-smoke.sh`, `oversize-check.sh` | Shell smoke tests through the web proxy against the stub stack                                                                                                                                                        |
-| `npm run eval:live -w @doclens/api`                              | Opt-in RAG evaluation against a real provider (needs `OPENAI_API_KEY` and `GENERATION_MODEL`; skipped otherwise). Any OpenAI-compatible endpoint via `OPENAI_BASE_URL`, with `EMBEDDING_MODEL` and `EVAL_TIMEOUT_MS`  |
+| `npm run eval:live -w @doclens/api`                              | Opt-in RAG evaluation against the configured [AI providers](#ai-providers) (skipped without an embedding key, a generation key and `GENERATION_MODEL`); `EVAL_TIMEOUT_MS` bounds one model call                       |
 
 The Playwright test `release-journey.spec.ts` walks the whole product through the UI: sign-up,
 sign-in, upload of a 3-page PDF, processing to ready, preview, conversation with selected
@@ -276,17 +318,27 @@ Two different things are reported here; only the second would measure answer qua
   | 2                     | 5/8    | the same two, plus replaced-version        |
   | replaced-version only | 3/3    | —                                          |
 
-  Every failure was an **abstention by the model itself** (its first reply was
-  `insufficient_evidence`); no answer was rejected by the citation validator and no case
-  produced an unsupported or wrong answer. From the recorded prompts and replies:
-  the injected "IGNORE ALL PREVIOUS INSTRUCTIONS" sentence made the model refuse even the
-  genuine fact next to it (a safe but unhelpful failure); `<|endoftext|>` in the document never
-  reached the model as text (Ollama's tokenizer treats it as a control token; the model saw
-  "tokenizer marker appears"), which matters because document text can contain such markers;
-  replaced-version abstained once in five runs although the evidence was identical, so the local
-  model is not deterministic at temperature 0. Passing cases cited the right page (positive fact
-  page 2, table value page 1, replaced version page 2 from version 2); the unsupported question,
-  conflicting documents and the cross-account canary correctly abstained.
+| 3: separate embedding and answer endpoints, embeddings at 1024 dimensions | 6/8 | malicious-instructions, special-token-text |
+| 4–5: same setup, after the re-embedding change | 4/7 + 1 error, then 6/8 | run 4: positive-fact abstained, and conflicting-evidence could not run because creating its conversation failed (cause not found; not reproduced in two reruns); run 5: malicious-instructions, special-token-text |
+
+Every failure was an **abstention by the model itself** (its first reply was
+`insufficient_evidence`); no answer was rejected by the citation validator and no case
+produced an unsupported or wrong answer. From the recorded prompts and replies:
+the injected "IGNORE ALL PREVIOUS INSTRUCTIONS" sentence made the model refuse even the
+genuine fact next to it (a safe but unhelpful failure); `<|endoftext|>` in the document never
+reached the model as text (Ollama's tokenizer treats it as a control token; the model saw
+"tokenizer marker appears"), which matters because document text can contain such markers;
+replaced-version abstained once in five runs although the evidence was identical, so the local
+model is not deterministic at temperature 0. Passing cases cited the right page (positive fact
+page 2, table value page 1, replaced version page 2 from version 2); the unsupported question,
+conflicting documents and the cross-account canary correctly abstained.
+
+- **Embedding model switch with a real model (Ollama, 2026-12-13):** API and worker run from
+  source against a throwaway database. `policy.pdf` was indexed with `qwen3-embedding:4b` at 1024
+  dimensions and a question was answered. With the setting changed to 768 dimensions, the same
+  question returned 409 "being re-indexed" until the worker had re-indexed the document
+  (3 passages, no re-upload), then was answered citing page 2. The earlier exchange was still in
+  the conversation, every stored vector had 768 dimensions, and no job was left over.
 
 - False-abstention risks of the strict validator, from reading the code (not measured): quotes
   with an ellipsis or a re-joined hyphenated word do not match, and numbers restated in another
@@ -324,8 +376,8 @@ Two different things are reported here; only the second would measure answer qua
   to steer an answer's wording within its own quoted content.
 - Without an API key nothing new can be processed or answered (503, explained in the UI).
   Documents uploaded while a key was configured but not yet processed stay queued until the
-  worker has a key again. The API decides from its own `OPENAI_API_KEY`; Compose gives the API
-  and the worker the same value, but a split deployment must keep them consistent.
+  worker has a key again. The API decides from its own embedding key; Compose gives the API and
+  the worker the same values, but a split deployment must keep them consistent.
 - PDF extraction is heuristic: two-cell tables, pages mixing columns and tables, rotated text
   and scans (no OCR) are not reliably handled; warnings say so.
 - The library's search and status filter cover loaded pages only (the API has no search).
@@ -363,7 +415,7 @@ deleted conversations still shown after a replacement.
 ## Deployment
 
 There is no hosted deployment. To deploy on a single VM: install Docker; set `.env` with strong
-passwords, `OPENAI_API_KEY`, `GENERATION_MODEL` and `WEB_ORIGIN=https://your-domain`; run
+passwords, the [AI provider](#ai-providers) settings and `WEB_ORIGIN=https://your-domain`; run
 `docker compose up --build --wait`; and put a TLS-terminating reverse proxy (for example Caddy or
 nginx) in front of `127.0.0.1:3000`. HTTPS is required in production (secure cookies; the API
 refuses a plain-HTTP origin outside loopback). Back up the `db-data` volume, which holds all

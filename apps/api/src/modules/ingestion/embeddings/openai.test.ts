@@ -58,6 +58,14 @@ describe('OpenAI embedding provider', () => {
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer sk-test-secret-key');
   });
 
+  it('can omit the dimensions parameter for models that reject it', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(okResponse(1)));
+    await provider(fetchImpl, { sendDimensions: false }).embed(['a'], signal());
+    expect(JSON.parse(fetchImpl.mock.calls[0]?.[1]?.body as string)).not.toHaveProperty(
+      'dimensions',
+    );
+  });
+
   it('retries rate limiting, honouring Retry-After, then succeeds', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()

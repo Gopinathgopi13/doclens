@@ -50,7 +50,7 @@ describe('fresh migration', () => {
     ).not.toThrow();
   });
 
-  it('stores 1536-dimensional embeddings and a generated full-text column', async () => {
+  it('stores embeddings of any width and a generated full-text column', async () => {
     const { rows } = await admin.query<{ column_name: string; type: string; generated: string }>(
       `SELECT a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS type,
               a.attgenerated AS generated
@@ -58,7 +58,7 @@ describe('fresh migration', () => {
          AND a.attname IN ('embedding', 'search_tsv') ORDER BY a.attname`,
     );
     expect(rows).toEqual([
-      { column_name: 'embedding', type: 'vector(1536)', generated: '' },
+      { column_name: 'embedding', type: 'vector', generated: '' },
       { column_name: 'search_tsv', type: 'tsvector', generated: 's' },
     ]);
   });
@@ -74,16 +74,22 @@ describe('fresh migration', () => {
     expect(rows.map((r) => r.id)).toEqual([graph.chunkId]);
   });
 
-  it('rejects embeddings of the wrong dimension', async () => {
+  it('requires a ready version to record its embedding model and a valid length', async () => {
     const owner = await createUser(app);
     const graph = await createOwnedGraph(admin, owner);
-    await expect(
-      admin.query(
-        `INSERT INTO document_chunks (owner_id, document_id, version_id, page_number, ordinal, text, embedding)
-         VALUES ($1, $2, $3, 1, 99, 'x', '[1,2,3]')`,
-        [owner, graph.documentId, graph.versionId],
-      ),
-    ).rejects.toMatchObject({ code: '22000' });
+    for (const [model, dimensions] of [
+      [null, 1536],
+      ['fixture-model', null],
+      ['fixture-model', 0],
+      ['fixture-model', 16_001],
+    ] as const) {
+      await expect(
+        admin.query(
+          'UPDATE document_versions SET embedding_model = $2, embedding_dimensions = $3 WHERE id = $1',
+          [graph.versionId, model, dimensions],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+    }
   });
 
   it('enforces normalized emails at the database level', async () => {

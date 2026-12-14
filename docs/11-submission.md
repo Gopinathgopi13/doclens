@@ -8,7 +8,7 @@
 - [x] README: product, screenshots, quick start, environment, architecture, RAG pipeline, lifecycle, security, tests, trade-offs, limitations, exclusions, deployment.
 - [x] AI rules (AGENTS.md / CLAUDE.md) and real AI mistakes with their regression tests (docs/10, "Selected AI mistakes").
 - [x] Local verification: format, lint, typecheck, unit, integration, build, audit, Compose smoke tests, Playwright (see README "Final verification").
-- [ ] **Live OpenAI evaluation** (`npm run eval:live -w @doclens/api` with `OPENAI_API_KEY` and `GENERATION_MODEL`): not run, no key available. Release blocker; record the actual results in the README when run.
+- [ ] **Live OpenAI evaluation** (`npm run eval:live -w @doclens/api` with the OpenAI settings): not run, the account had no credits. A local Ollama evaluation was run (README "Evaluation results"); other providers can be evaluated with the same command (README "AI providers"). Release blocker; record the actual results in the README when run.
 - [ ] **GitHub Actions run:** not run yet; push to the intended repository, then record the result.
 - [ ] Demo video recorded (script below). Use a throwaway account and the synthetic fixtures in `tests/e2e/fixtures/`; never show `.env` or an API key on screen.
 - [ ] No hosted deployment (optional): see README "Deployment".

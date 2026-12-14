@@ -37,7 +37,6 @@ export interface ConversationsServiceOptions {
   prisma: PrismaClient;
   /** Null when no provider/model is configured: asking then fails fast with 503. */
   rag: RagDeps | null;
-  embeddingModel: string;
   historyQuestions: number;
   /** A pending idempotency record older than this is considered abandoned. */
   staleRequestMs: number;
@@ -336,7 +335,7 @@ export function createConversationsService(options: ConversationsServiceOptions)
           if (begun.kind === 'replay') return begun;
           claim = begun.claim;
         }
-        const scope = await resolveScope(tx, documentIds, options.embeddingModel);
+        const scope = await resolveScope(tx, documentIds, rag.embeddings);
         const priorQuestions = await recentQuestions(tx, conversationId, options.historyQuestions);
         return { kind: 'proceed' as const, scope, priorQuestions, claim };
       });

@@ -16,6 +16,8 @@ export interface OpenAIGenerationOptions {
   /** Retries after the first attempt, transient failures only. */
   maxRetries: number;
   maxOutputTokens: number;
+  /** Request field for the output limit (default max_completion_tokens). */
+  maxTokensField?: 'max_completion_tokens' | 'max_tokens';
   /** Omitted from the request when undefined (some reasoning models only accept the default). */
   temperature?: number;
   retryBaseMs?: number;
@@ -39,7 +41,7 @@ const completionSchema = z.object({
 });
 
 /**
- * OpenAI Chat Completions with strict JSON-schema structured output, temperature 0 by default, bounded
+ * Chat Completions over the OpenAI-compatible HTTP API (OpenAI or any compatible service) with strict JSON-schema structured output, temperature 0 by default, bounded
  * output tokens, a per-request timeout and bounded retries for transient failures. 401/403 fail
  * immediately (misconfigured key: retrying would only waste time). Errors carry only the HTTP
  * status, never response bodies, which can echo prompt content.
@@ -63,7 +65,7 @@ export function createOpenAIGenerationProvider(
           model: options.model,
           messages,
           ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-          max_completion_tokens: options.maxOutputTokens,
+          [options.maxTokensField ?? 'max_completion_tokens']: options.maxOutputTokens,
           response_format: {
             type: 'json_schema',
             json_schema: { name: 'grounded_answer', strict: true, schema: ANSWER_JSON_SCHEMA },

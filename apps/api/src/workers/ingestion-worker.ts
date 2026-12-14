@@ -4,11 +4,11 @@ import { checkDatabase, createPool } from '../db/pool.js';
 import { createPrismaClient } from '../db/prisma.js';
 import { createLogger } from '../infrastructure/logger.js';
 import { onShutdown, runMain } from '../lib/process.js';
-import { createOpenAIEmbeddingProvider } from '../modules/ingestion/embeddings/openai.js';
+import { embeddingProviderFromEnv } from '../config/providers.js';
 import { extractPdfIsolated } from '../modules/ingestion/pdf/run-pdf-task.js';
 import { processJob } from '../modules/ingestion/processor.js';
 import { createJobQueue } from '../modules/ingestion/queue.js';
-import { runWorkerLoop } from '../modules/ingestion/worker-loop.js';
+import { claimWithReembedSweep, runWorkerLoop } from '../modules/ingestion/worker-loop.js';
 
 /**
  * Ingestion worker process (own container, database role doclens_worker).
@@ -50,20 +50,16 @@ runMain('worker', async () => {
     await pool.end();
   });
 
-  if (!env.OPENAI_API_KEY) {
-    logger.warn('OPENAI_API_KEY is not set: ingestion is disabled and documents stay queued');
+  const provider = embeddingProviderFromEnv(env, {
+    timeoutMs: env.EMBEDDING_TIMEOUT_MS,
+    maxRetries: env.EMBEDDING_MAX_RETRIES,
+  });
+  if (!provider) {
+    logger.warn('No embedding API key is set: ingestion is disabled and documents stay queued');
     loop = sleep(2 ** 31 - 1, undefined, { signal: stopClaiming.signal }).catch(() => undefined);
     return;
   }
 
-  const provider = createOpenAIEmbeddingProvider({
-    apiKey: env.OPENAI_API_KEY,
-    baseUrl: env.OPENAI_BASE_URL,
-    model: env.EMBEDDING_MODEL,
-    dimensions: env.EMBEDDING_DIMENSIONS,
-    timeoutMs: env.EMBEDDING_TIMEOUT_MS,
-    maxRetries: env.EMBEDDING_MAX_RETRIES,
-  });
   const queue = createJobQueue(prisma, { leaseSeconds: env.JOB_LEASE_SECONDS });
   const deps = {
     queue,
@@ -95,7 +91,13 @@ runMain('worker', async () => {
     'ingestion worker started',
   );
   loop = runWorkerLoop({
-    claim: () => queue.claim(),
+    claim: claimWithReembedSweep(queue, {
+      model: provider.model,
+      dimensions: provider.dimensions,
+      intervalMs: env.REEMBED_SWEEP_INTERVAL_MS,
+      batch: 50,
+      logger,
+    }),
     process: (job) => processJob(job, deps, cancelJobs.signal),
     concurrency: env.WORKER_CONCURRENCY,
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,

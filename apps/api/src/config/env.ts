@@ -7,6 +7,17 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 const int = (min: number, max: number, fallback: number) =>
   z.coerce.number().int().min(min).max(max).default(fallback);
+const optionalString = z.preprocess(
+  (v) => (v === '' ? undefined : v),
+  z.string().min(1).optional(),
+);
+const optionalHttpUrl = z.preprocess(
+  (v) => (v === '' ? undefined : v),
+  z.url({ protocol: /^https?$/ }).optional(),
+);
+
+/** pgvector's limit for the `vector` type; the column itself has no fixed width. */
+export const MAX_EMBEDDING_DIMENSIONS = 16_000;
 
 /** Document limits shared by the API (upload validation) and the worker (page limit). */
 const documentLimitsSchema = z.object({
@@ -30,18 +41,30 @@ const documentLimitsSchema = z.object({
   PDF_THREAD_MEMORY_MB: int(64, 4_096, 512),
 });
 
-/** Embedding (and, in the API, generation) provider settings shared by API and worker. */
+/**
+ * Embedding provider settings shared by API and worker. Any service that speaks the OpenAI
+ * HTTP protocol works (OpenAI, Gemini, Ollama, vLLM, OpenRouter, ...). EMBEDDING_* settings
+ * win; OPENAI_API_KEY / OPENAI_BASE_URL are the shared fallback for both embeddings and
+ * generation, so one provider needs only those two.
+ */
 const providerEnvShape = {
-  /** Only "openai" (or an OpenAI-compatible endpoint via OPENAI_BASE_URL) is supported. */
+  /** The wire protocol, not the vendor: "openai" means the OpenAI-compatible HTTP API. */
   EMBEDDING_PROVIDER: z.literal('openai').default('openai'),
-  /** Without a key the worker starts but claims no jobs (documents stay queued). */
-  OPENAI_API_KEY: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(1).optional()),
+  /** Shared fallback key. Without any embedding key the worker claims no jobs. */
+  OPENAI_API_KEY: optionalString,
   OPENAI_BASE_URL: z.url({ protocol: /^https?$/ }).default('https://api.openai.com/v1'),
-  /** Test-only escape hatch for a plain-HTTP stub (compose.e2e.yaml). */
+  EMBEDDING_API_KEY: optionalString,
+  EMBEDDING_BASE_URL: optionalHttpUrl,
+  /** Allows plain HTTP to a private service name or host.docker.internal in production. */
   OPENAI_ALLOW_INSECURE_BASE_URL: z.stringbool().default(false),
   EMBEDDING_MODEL: z.string().min(1).default('text-embedding-3-small'),
-  /** Must match the vector(1536) column; changing it requires a migration and re-ingestion. */
-  EMBEDDING_DIMENSIONS: z.coerce.number().pipe(z.literal(1536)).default(1536),
+  /**
+   * Length of the vectors the model returns. Changing it, or the model, makes the worker
+   * re-embed every stored document in the background (no re-upload).
+   */
+  EMBEDDING_DIMENSIONS: int(1, MAX_EMBEDDING_DIMENSIONS, 1536),
+  /** Send `dimensions` in the request. Turn off for models that reject the parameter. */
+  EMBEDDING_SEND_DIMENSIONS: z.stringbool().default(true),
   EMBEDDING_BATCH_SIZE: int(1, 512, 64),
   EMBEDDING_CONCURRENCY: int(1, 8, 2),
   EMBEDDING_TIMEOUT_MS: int(1_000, 120_000, 30_000),
@@ -52,50 +75,114 @@ const providerEnvShape = {
  * The bearer key and document text must never travel in cleartext to a remote host. In
  * production, plain HTTP is accepted only for loopback, or, when OPENAI_ALLOW_INSECURE_BASE_URL
  * is explicitly set, for a single-label host name (a private container/service name such as
- * the e2e stub). A public host name or IP over HTTP is always refused, so the override cannot
+ * the e2e stub) or host.docker.internal (a model server on the Docker host). A public host name or IP over HTTP is always refused, so the override cannot
  * expose traffic on the internet even if it is set by mistake.
  */
+function baseEnvSchemaFor() {
+  return z.object({
+    NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+    LOG_LEVEL: z
+      .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
+      .default('info'),
+  });
+}
+const baseEnvSchema = baseEnvSchemaFor();
+
+const PROVIDER_URL_KEYS = ['OPENAI_BASE_URL', 'EMBEDDING_BASE_URL', 'GENERATION_BASE_URL'] as const;
+
 function checkProviderUrl(
-  env: { NODE_ENV: string; OPENAI_BASE_URL: string; OPENAI_ALLOW_INSECURE_BASE_URL: boolean },
+  env: {
+    NODE_ENV: string;
+    OPENAI_ALLOW_INSECURE_BASE_URL: boolean;
+  } & Partial<Record<(typeof PROVIDER_URL_KEYS)[number], string | undefined>>,
   ctx: z.RefinementCtx,
 ): void {
-  const url = new URL(env.OPENAI_BASE_URL);
-  if (
-    env.NODE_ENV !== 'production' ||
-    url.protocol === 'https:' ||
-    LOOPBACK_HOSTS.has(url.hostname)
-  ) {
-    return;
-  }
-  const privateServiceName = /^[a-z0-9-]+$/i.test(url.hostname) && !/^\d+$/.test(url.hostname);
-  if (!(env.OPENAI_ALLOW_INSECURE_BASE_URL && privateServiceName)) {
-    ctx.addIssue({
-      code: 'custom',
-      path: ['OPENAI_BASE_URL'],
-      message:
-        'must use https in production (plain HTTP only for loopback or an allowed private service name)',
-    });
+  if (env.NODE_ENV !== 'production') return;
+  for (const key of PROVIDER_URL_KEYS) {
+    const value = env[key];
+    if (!value) continue;
+    const url = new URL(value);
+    if (url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname)) continue;
+    // A single-label container/service name, or Docker's name for the host machine (a model
+    // server such as Ollama running next to Compose). Neither resolves on the public internet.
+    const privateServiceName =
+      (/^[a-z0-9-]+$/i.test(url.hostname) && !/^\d+$/.test(url.hostname)) ||
+      url.hostname === 'host.docker.internal';
+    if (!(env.OPENAI_ALLOW_INSECURE_BASE_URL && privateServiceName)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [key],
+        message:
+          'must use https in production (plain HTTP only for loopback or an allowed private service name)',
+      });
+    }
   }
 }
 
-const baseEnvSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
-});
+/** Generation settings (API only; also read by the live evaluation). */
+const generationEnvShape = {
+  GENERATION_API_KEY: optionalString,
+  GENERATION_BASE_URL: optionalHttpUrl,
+  /** Required for question answering; without it (or a key) asking returns 503. */
+  GENERATION_MODEL: optionalString,
+  GENERATION_TIMEOUT_MS: int(1_000, 120_000, 25_000),
+  GENERATION_MAX_RETRIES: int(0, 3, 1),
+  GENERATION_MAX_OUTPUT_TOKENS: int(100, 4_000, 900),
+  /** Name of the output-limit field: some compatible servers only know the older max_tokens. */
+  GENERATION_MAX_TOKENS_FIELD: z
+    .enum(['max_completion_tokens', 'max_tokens'])
+    .default('max_completion_tokens'),
+  /** 0 by default; "omit" for models that only accept their default temperature. */
+  GENERATION_TEMPERATURE: z.union([z.literal('omit'), z.coerce.number().min(0).max(2)]).default(0),
+};
+
+/** Provider settings alone, for tooling that has no database settings (the live evaluation). */
+export const providerSettingsSchema = baseEnvSchemaFor()
+  .extend(providerEnvShape)
+  .extend(generationEnvShape)
+  .superRefine(checkProviderUrl);
+
+interface EndpointEnv {
+  OPENAI_API_KEY?: string | undefined;
+  OPENAI_BASE_URL: string;
+}
+
+export interface ProviderEndpoint {
+  apiKey: string | undefined;
+  baseUrl: string;
+}
+
+/** Embedding endpoint: EMBEDDING_* settings, else the shared OPENAI_* fallback. */
+export function embeddingEndpoint(
+  env: EndpointEnv & {
+    EMBEDDING_API_KEY?: string | undefined;
+    EMBEDDING_BASE_URL?: string | undefined;
+  },
+): ProviderEndpoint {
+  return {
+    apiKey: env.EMBEDDING_API_KEY ?? env.OPENAI_API_KEY,
+    baseUrl: env.EMBEDDING_BASE_URL ?? env.OPENAI_BASE_URL,
+  };
+}
+
+/** Generation endpoint: GENERATION_* settings, else the shared OPENAI_* fallback. */
+export function generationEndpoint(
+  env: EndpointEnv & {
+    GENERATION_API_KEY?: string | undefined;
+    GENERATION_BASE_URL?: string | undefined;
+  },
+): ProviderEndpoint {
+  return {
+    apiKey: env.GENERATION_API_KEY ?? env.OPENAI_API_KEY,
+    baseUrl: env.GENERATION_BASE_URL ?? env.OPENAI_BASE_URL,
+  };
+}
 
 export const apiEnvSchema = baseEnvSchema
   .extend(documentLimitsSchema.shape)
   .extend(providerEnvShape)
+  .extend(generationEnvShape)
   .extend({
-    /** Required for question answering; without it (or a key) asking returns 503. */
-    GENERATION_MODEL: z.preprocess((v) => (v === '' ? undefined : v), z.string().min(1).optional()),
-    GENERATION_TIMEOUT_MS: int(1_000, 120_000, 25_000),
-    GENERATION_MAX_RETRIES: int(0, 3, 1),
-    GENERATION_MAX_OUTPUT_TOKENS: int(100, 4_000, 900),
-    /** 0 by default; "omit" for models that only accept their default temperature. */
-    GENERATION_TEMPERATURE: z
-      .union([z.literal('omit'), z.coerce.number().min(0).max(2)])
-      .default(0),
     QUERY_EMBEDDING_TIMEOUT_MS: int(1_000, 60_000, 10_000),
     /** Hard bound on producing one answer; the web proxy timeout must exceed it. */
     CHAT_DEADLINE_MS: int(5_000, 300_000, 60_000),
@@ -159,6 +246,8 @@ export const workerEnvSchema = baseEnvSchema
     JOB_TIMEOUT_MS: int(10_000, 3_600_000, 600_000),
     JOB_BACKOFF_BASE_MS: int(100, 600_000, 5_000),
     JOB_BACKOFF_CAP_MS: int(1_000, 3_600_000, 300_000),
+    /** How often an idle worker looks for documents to re-embed after a model change. */
+    REEMBED_SWEEP_INTERVAL_MS: int(1_000, 3_600_000, 60_000),
     ...providerEnvShape,
   })
   .superRefine(checkProviderUrl);

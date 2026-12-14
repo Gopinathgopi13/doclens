@@ -8,16 +8,23 @@ export interface ScopedVersion {
   versionId: string;
 }
 
+/** The embedding model and vector length questions are embedded with. */
+export interface EmbeddingSpace {
+  model: string;
+  dimensions: number;
+}
+
 /**
  * Resolves the requested documents to their active, ready versions under the caller's owner
  * context. Scope is explicit and never widened: every id must be visible (else 404, without
  * revealing whether it exists for someone else) and ready, with vectors from the configured
- * embedding model (else 409).
+ * embedding model and length (else 409: the worker re-embeds such documents in the
+ * background after a model change, so the conflict is temporary).
  */
 export async function resolveScope(
   tx: OwnerTransaction,
   documentIds: readonly string[],
-  embeddingModel: string,
+  space: EmbeddingSpace,
 ): Promise<ScopedVersion[]> {
   const rows = await tx.$queryRaw<
     {
@@ -25,9 +32,11 @@ export async function resolveScope(
       version_id: string | null;
       status: string | null;
       embedding_model: string | null;
+      embedding_dimensions: number | null;
     }[]
   >`
-    SELECT d.id AS document_id, v.id AS version_id, v.status::text AS status, v.embedding_model
+    SELECT d.id AS document_id, v.id AS version_id, v.status::text AS status, v.embedding_model,
+           v.embedding_dimensions
     FROM documents d LEFT JOIN document_versions v ON v.id = d.active_version_id
     WHERE d.id = ANY(${[...documentIds]}::uuid[])`;
   if (rows.length !== documentIds.length)
@@ -37,11 +46,11 @@ export async function resolveScope(
     if (!row.version_id || row.status !== 'ready') {
       throw new AppError(409, 'VERSION_CONFLICT', 'A selected document is not ready yet.');
     }
-    if (row.embedding_model !== embeddingModel) {
+    if (row.embedding_model !== space.model || row.embedding_dimensions !== space.dimensions) {
       throw new AppError(
         409,
         'VERSION_CONFLICT',
-        'A selected document was indexed with a different embedding model and must be re-uploaded.',
+        'A selected document is being re-indexed for the current search model. Please try again in a few minutes.',
       );
     }
     scope.push({ documentId: row.document_id, versionId: row.version_id });
@@ -103,15 +112,21 @@ const vectorLiteral = (values: readonly number[]) => `[${values.join(',')}]`;
 export async function retrieveCandidates(
   tx: OwnerTransaction,
   versions: readonly string[],
-  query: { text: string; vector: readonly number[] },
+  query: { text: string; vector: readonly number[]; space: EmbeddingSpace },
   perList: number,
 ): Promise<Candidate[]> {
   const versionIds = [...versions];
+  // The version's recorded model and length are re-checked in the query itself: a version that
+  // was re-embedded (or not yet) since the scope was resolved contributes no vector
+  // candidates, instead of being compared in a different vector space.
   const semantic = await tx.$queryRaw<ChunkRow[]>`
-    SELECT id, version_id, document_id, page_number, text
-    FROM document_chunks
-    WHERE version_id = ANY(${versionIds}::uuid[])
-    ORDER BY embedding <=> ${vectorLiteral(query.vector)}::vector, id
+    SELECT c.id, c.version_id, c.document_id, c.page_number, c.text
+    FROM document_chunks c
+    JOIN document_versions v ON v.id = c.version_id
+    WHERE c.version_id = ANY(${versionIds}::uuid[])
+      AND v.embedding_model = ${query.space.model}
+      AND v.embedding_dimensions = ${query.space.dimensions}::int
+    ORDER BY c.embedding <=> ${vectorLiteral(query.vector)}::vector, c.id
     LIMIT ${perList}`;
   const keyword = await keywordCandidates(tx, versionIds, query.text, perList);
   const byId = new Map<string, Candidate>();

@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Logger } from '../../infrastructure/logger.js';
-import type { ClaimedJob } from './queue.js';
+import type { ClaimedJob, JobQueue } from './queue.js';
 
 export interface WorkerLoopOptions {
   claim: () => Promise<ClaimedJob | null>;
@@ -53,4 +53,36 @@ export async function runWorkerLoop(options: WorkerLoopOptions): Promise<void> {
     active.add(run);
   }
   await Promise.allSettled(active);
+}
+
+/**
+ * Wraps `claim` so that, when there is no job, the worker periodically queues re-embedding of
+ * documents stored with another embedding model or length than its own (at most once per
+ * `intervalMs`, `batch` documents at a time). New uploads are always claimed first.
+ */
+export function claimWithReembedSweep(
+  queue: Pick<JobQueue, 'claim' | 'enqueueReembedding'>,
+  options: {
+    model: string;
+    dimensions: number;
+    intervalMs: number;
+    batch: number;
+    logger: Logger;
+    now?: () => number;
+  },
+): () => Promise<ClaimedJob | null> {
+  const now = options.now ?? Date.now;
+  let nextSweep = 0;
+  return async () => {
+    const job = await queue.claim();
+    if (job || now() < nextSweep) return job;
+    nextSweep = now() + options.intervalMs;
+    const queued = await queue.enqueueReembedding(options.model, options.dimensions, options.batch);
+    if (queued === 0) return null;
+    options.logger.info(
+      { queued, model: options.model, dimensions: options.dimensions },
+      'queued re-embedding for documents stored with another embedding model',
+    );
+    return queue.claim();
+  };
 }

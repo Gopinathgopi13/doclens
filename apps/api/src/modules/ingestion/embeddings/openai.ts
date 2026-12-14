@@ -9,7 +9,10 @@ export interface OpenAIEmbeddingOptions {
   /** OpenAI or a compatible endpoint, e.g. https://api.openai.com/v1 */
   baseUrl: string;
   model: string;
+  /** Length of the vectors the model returns. */
   dimensions: number;
+  /** Send `dimensions` in the request (default true); some models reject the parameter. */
+  sendDimensions?: boolean;
   timeoutMs: number;
   /** Retries after the first attempt, for transient failures only. */
   maxRetries: number;
@@ -26,7 +29,7 @@ const responseSchema = z.object({
 const TRANSIENT_STATUS = new Set([408, 409, 429, 500, 502, 503, 504]);
 
 /**
- * OpenAI embeddings over plain HTTPS (no SDK). Each request is bounded by a timeout; transient
+ * Embeddings over the OpenAI-compatible HTTP API (OpenAI or any compatible service) (no SDK). Each request is bounded by a timeout; transient
  * failures are retried with jittered exponential backoff (honouring Retry-After). Error
  * messages contain only the HTTP status: provider bodies may echo input text and are never
  * logged or stored. The API key is only placed in the Authorization header.
@@ -45,7 +48,7 @@ export function createOpenAIEmbeddingProvider(options: OpenAIEmbeddingOptions): 
         body: JSON.stringify({
           model: options.model,
           input: texts,
-          dimensions: options.dimensions,
+          ...(options.sendDimensions === false ? {} : { dimensions: options.dimensions }),
           encoding_format: 'float',
         }),
         signal: AbortSignal.any([signal, AbortSignal.timeout(options.timeoutMs)]),

@@ -15,6 +15,9 @@ export interface FakeProviderOptions {
   permanentFailure?: boolean;
   /** Awaited before each call; lets tests hold the worker inside embedding. */
   gate?: () => Promise<void>;
+  /** A different model name and length, to simulate switching embedding models. */
+  model?: string;
+  dimensions?: number;
 }
 
 export function deterministicVector(text: string, dimensions = 1536): number[] {
@@ -26,8 +29,8 @@ export function createFakeEmbeddingProvider(options: FakeProviderOptions = {}) {
   let failuresLeft = options.transientFailures ?? 0;
   const calls: string[][] = [];
   const provider: EmbeddingProvider = {
-    model: 'test-deterministic-embedding',
-    dimensions: 1536,
+    model: options.model ?? 'test-deterministic-embedding',
+    dimensions: options.dimensions ?? 1536,
     async embed(texts, signal) {
       calls.push([...texts]);
       await options.gate?.();
@@ -37,7 +40,7 @@ export function createFakeEmbeddingProvider(options: FakeProviderOptions = {}) {
         failuresLeft -= 1;
         throw new EmbeddingProviderError('HTTP 503', true, 503);
       }
-      return texts.map((t) => deterministicVector(t));
+      return texts.map((t) => deterministicVector(t, options.dimensions));
     },
   };
   return { provider, calls };

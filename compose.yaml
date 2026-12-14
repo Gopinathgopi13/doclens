@@ -53,12 +53,22 @@ services:
       DOC_MAX_PAGES: ${DOC_MAX_PAGES:-300}
       DOC_MAX_PER_ACCOUNT: ${DOC_MAX_PER_ACCOUNT:-20}
       DOC_MAX_ACCOUNT_BYTES: ${DOC_MAX_ACCOUNT_BYTES:-262144000}
-      # Question answering (needs both). Questions and document excerpts are sent to this
-      # provider (see README "External processing").
+      # AI providers (README "AI providers"). Questions and document excerpts are sent to the
+      # generation provider, questions to the embedding provider (README "External processing").
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+      EMBEDDING_SEND_DIMENSIONS: ${EMBEDDING_SEND_DIMENSIONS:-true}
+      # Plain HTTP to a local model server (host.docker.internal) only when explicitly allowed.
+      OPENAI_ALLOW_INSECURE_BASE_URL: ${OPENAI_ALLOW_INSECURE_BASE_URL:-false}
+      GENERATION_API_KEY: ${GENERATION_API_KEY:-}
+      GENERATION_BASE_URL: ${GENERATION_BASE_URL:-}
       GENERATION_MODEL: ${GENERATION_MODEL:-}
+      GENERATION_TEMPERATURE: ${GENERATION_TEMPERATURE:-0}
+      GENERATION_MAX_TOKENS_FIELD: ${GENERATION_MAX_TOKENS_FIELD:-max_completion_tokens}
       CHAT_DEADLINE_MS: ${CHAT_DEADLINE_MS:-60000}
     depends_on:
       migrate: { condition: service_completed_successfully }
@@ -68,6 +78,8 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 5
+    # Lets a model server on this machine be reached as host.docker.internal (Linux too).
+    extra_hosts: ['host.docker.internal:host-gateway']
     init: true
     stop_grace_period: 15s
     deploy:
@@ -83,15 +95,23 @@ services:
       DATABASE_URL: *worker-db-url
       LOG_LEVEL: ${LOG_LEVEL:-info}
       NODE_ENV: production
-      # Without a key the worker starts but leaves documents queued. Document text is sent to
-      # this provider for embedding (see README "External processing").
+      # Without an embedding key the worker starts but leaves documents queued. Document text
+      # is sent to the embedding provider (see README "External processing").
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_DIMENSIONS: ${EMBEDDING_DIMENSIONS:-1536}
+      EMBEDDING_SEND_DIMENSIONS: ${EMBEDDING_SEND_DIMENSIONS:-true}
+      # Plain HTTP to a local model server (host.docker.internal) only when explicitly allowed.
+      OPENAI_ALLOW_INSECURE_BASE_URL: ${OPENAI_ALLOW_INSECURE_BASE_URL:-false}
       DOC_MAX_PAGES: ${DOC_MAX_PAGES:-300}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
     depends_on:
       migrate: { condition: service_completed_successfully }
+    # Lets a model server on this machine be reached as host.docker.internal (Linux too).
+    extra_hosts: ['host.docker.internal:host-gateway']
     init: true
     # Lets in-flight jobs finish or be released (SHUTDOWN_TIMEOUT_MS defaults to 30 s).
     stop_grace_period: 35s

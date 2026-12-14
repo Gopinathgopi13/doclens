@@ -87,10 +87,12 @@ describe('successful ingestion', () => {
       'attempts',
       'documentId',
       'jobId',
+      'kind',
       'leaseToken',
       'ownerId',
       'versionId',
     ]);
+    expect(job.kind).toBe('ingest');
 
     expect(await worker.process(job)).toBe('published');
     const doc = await getDoc(cookie, uploaded.id);

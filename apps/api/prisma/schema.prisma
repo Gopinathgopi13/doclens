@@ -35,6 +35,15 @@ enum JobStatus {
   @@map("job_status")
 }
 
+/// ingest: extract, chunk and embed a new version. reembed: recompute the embeddings of a
+/// ready version's existing chunks after the embedding model or length changed.
+enum JobKind {
+  ingest
+  reembed
+
+  @@map("job_kind")
+}
+
 enum MessageRole {
   user
   assistant
@@ -126,21 +135,21 @@ model DocumentVersion {
 }
 
 model DocumentChunk {
-  id         String                      @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  ownerId    String                      @map("owner_id") @db.Uuid
-  documentId String                      @map("document_id") @db.Uuid
-  versionId  String                      @map("version_id") @db.Uuid
+  id         String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId    String                   @map("owner_id") @db.Uuid
+  documentId String                   @map("document_id") @db.Uuid
+  versionId  String                   @map("version_id") @db.Uuid
   /// 1-based page number.
-  pageNumber Int                         @map("page_number")
+  pageNumber Int                      @map("page_number")
   ordinal    Int
   text       String
-  /// text-embedding-3-small dimensions (docs/02). Exact cosine ranking; no ANN index yet.
-  embedding  Unsupported("vector(1536)")
+  /// Any width (the version records model and length); exact cosine ranking, no ANN index.
+  embedding  Unsupported("vector")
   /// GENERATED ALWAYS AS (to_tsvector('english', text)) STORED (hand-written in the migration).
   /// Prisma introspects generated columns as dbgenerated defaults; this keeps diffs empty.
-  searchTsv  Unsupported("tsvector")?    @default(dbgenerated("to_tsvector('english'::regconfig, text)")) @map("search_tsv")
+  searchTsv  Unsupported("tsvector")? @default(dbgenerated("to_tsvector('english'::regconfig, text)")) @map("search_tsv")
   layout     Json?
-  createdAt  DateTime                    @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdAt  DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
 
   version DocumentVersion @relation(fields: [versionId, documentId, ownerId], references: [id, documentId, ownerId], onDelete: Cascade, onUpdate: NoAction)
   sources MessageSource[]
@@ -153,19 +162,23 @@ model DocumentChunk {
 }
 
 model IngestionJob {
-  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  ownerId    String    @map("owner_id") @db.Uuid
-  documentId String    @map("document_id") @db.Uuid
-  versionId  String    @unique @map("version_id") @db.Uuid
-  status     JobStatus @default(queued)
-  attempts   Int       @default(0)
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId          String    @map("owner_id") @db.Uuid
+  documentId       String    @map("document_id") @db.Uuid
+  versionId        String    @unique @map("version_id") @db.Uuid
+  kind             JobKind   @default(ingest)
+  /// reembed only: the embedding configuration that requested the job.
+  targetModel      String?   @map("target_model")
+  targetDimensions Int?      @map("target_dimensions")
+  status           JobStatus @default(queued)
+  attempts         Int       @default(0)
   /// Fencing token: only the holder of the current lease may write results.
-  leaseToken String?   @map("lease_token") @db.Uuid
-  leaseUntil DateTime? @map("lease_until") @db.Timestamptz(6)
-  runAfter   DateTime  @default(now()) @map("run_after") @db.Timestamptz(6)
-  errorCode  String?   @map("error_code")
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  leaseToken       String?   @map("lease_token") @db.Uuid
+  leaseUntil       DateTime? @map("lease_until") @db.Timestamptz(6)
+  runAfter         DateTime  @default(now()) @map("run_after") @db.Timestamptz(6)
+  errorCode        String?   @map("error_code")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   version DocumentVersion @relation(fields: [versionId, documentId, ownerId], references: [id, documentId, ownerId], onDelete: Cascade, onUpdate: NoAction)
 
