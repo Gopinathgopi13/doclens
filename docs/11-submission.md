@@ -9,7 +9,8 @@
 - [x] AI rules (AGENTS.md / CLAUDE.md) and real AI mistakes with their regression tests (docs/10, "Selected AI mistakes").
 - [x] Local verification: format, lint, typecheck, unit, integration, build, audit, Compose smoke tests, Playwright (see README "Final verification").
 - [ ] **Live OpenAI evaluation** (`npm run eval:live -w @doclens/api` with the OpenAI settings): not run, the account had no credits. A local Ollama evaluation was run (README "Evaluation results"); other providers can be evaluated with the same command (README "AI providers"). Release blocker; record the actual results in the README when run.
-- [ ] **GitHub Actions run:** not run yet; push to the intended repository, then record the result.
+- [x] **GitHub Actions run:** passed on `a7cb199` and `b8efdbe` (secret scan; lint, typecheck, tests, build; Compose and browser end-to-end).
+- [x] README run instructions followed on a fresh clone (Quick start, stub stack, host development); a missing Prisma client generation step in `dev:api`/`dev:worker` was found and fixed.
 - [ ] Demo video recorded (script below). Use a throwaway account and the synthetic fixtures in `tests/e2e/fixtures/`; never show `.env` or an API key on screen.
 - [ ] No hosted deployment (optional): see README "Deployment".
 

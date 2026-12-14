@@ -12,8 +12,8 @@
     "npm": ">=11.20.0"
   },
   "scripts": {
-    "dev:api": "npm run build -w @doclens/contracts && npm run dev -w @doclens/api",
-    "dev:worker": "npm run build -w @doclens/contracts && npm run dev:worker -w @doclens/api",
+    "dev:api": "npm run build -w @doclens/contracts && npm run generate -w @doclens/api && npm run dev -w @doclens/api",
+    "dev:worker": "npm run build -w @doclens/contracts && npm run generate -w @doclens/api && npm run dev:worker -w @doclens/api",
     "dev:web": "npm run build -w @doclens/contracts && npm run dev -w @doclens/web",
     "build": "npm run build --workspaces",
     "lint": "npm run generate -w @doclens/api && eslint . --max-warnings=0",

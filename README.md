@@ -9,13 +9,12 @@ It is a 48-hour take-home built from scratch in TypeScript: a Next.js + Tailwind
 Express API, a separate ingestion worker, PostgreSQL with pgvector, Prisma migrations, npm
 workspaces and Docker Compose.
 
-> **Release status (2026-12-13): not production-ready.** Everything in
-> [Final verification](#final-verification) was run locally against the production Docker build,
-> using a **test-only provider stub** for embeddings and answers. **The live OpenAI evaluation has
-> not been run** (the account had no credits), so answer quality with OpenAI is unmeasured; this is
-> the main outstanding blocker. A real evaluation with small local Ollama models passed 6/8 and 5/8
-> (see [Evaluation results](#evaluation-results)). The
-> GitHub Actions workflow has not run yet (nothing has been pushed).
+> **Release status (2026-12-14): not production-ready.** The checks in
+> [Final verification](#final-verification) pass locally and in GitHub Actions, using a
+> **test-only provider stub** for embeddings and answers. Answer quality with a strong hosted model
+> is **unmeasured** (the OpenAI account had no credits); this is the main outstanding blocker.
+> Real evaluations with small local Ollama models passed 5/8 to 6/8 (see
+> [Evaluation results](#evaluation-results)).
 
 ![Conversation with a cited source and the original PDF page](docs/screenshots/desktop-conversation.png)
 
@@ -69,13 +68,19 @@ cp .env.example .env
 docker compose up --build --wait
 ```
 
-Open http://localhost:3000. Compose builds the images, starts PostgreSQL with pgvector, runs the
-migrations once (the `migrate` service), then starts the API, the worker and the web app.
+Open http://localhost:3000 and create an account. If port 3000 is already in use, set
+`WEB_PORT` in `.env` (for example `WEB_PORT=3100`; the default `WEB_ORIGIN` follows it).
+
+Compose builds the images, starts PostgreSQL with pgvector, runs the migrations once (the
+`migrate` service), then starts the API, the worker and the web app.
 `--wait` returns when all of them are healthy. Data lives in the `db-data` volume and survives
 restarts; `docker compose down --volumes` deletes it.
 
 Health: `curl http://127.0.0.1:3000/api/v1/health/live` and `/api/v1/health/ready` (which also
 checks the database).
+
+After changing AI settings in `.env`, apply them with `docker compose up -d` (Compose recreates
+the API and worker). `docker compose down` stops everything and keeps the data.
 
 **Trying it without an API key** uses the test-only stub. Its answers come from a naive keyword
 matcher and say nothing about real answer quality:
@@ -83,6 +88,8 @@ matcher and say nothing about real answer quality:
 ```sh
 docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait
 ```
+
+Use the same two `-f` options for `down`. Do not put real documents into a stub stack.
 
 ### Environment variables
 
@@ -423,17 +430,26 @@ documents. Never deploy `compose.e2e.yaml`: it is a test-only stub.
 
 ## Host development
 
+Runs the API, worker and web app from source against the Compose database (Node 26.13+).
+
 ```sh
 npm ci
-cp .env.example .env            # fill the passwords, then uncomment MIGRATION_DATABASE_URL,
-                                # DATABASE_URL and WEB_ORIGIN (host section) with matching values
+cp .env.example .env            # fill the passwords and AI settings, then uncomment
+                                # MIGRATION_DATABASE_URL, DATABASE_URL and WEB_ORIGIN in the
+                                # host section, substituting the passwords
 docker compose -f compose.yaml -f compose.dev.yaml up -d db   # database on 127.0.0.1:5432
 npm run db:migrate -w @doclens/api
 echo 'API_INTERNAL_URL=http://localhost:4000' > apps/web/.env.local
-npm run dev:api                 # API on :4000
-npm run dev:web                 # web on :3000 (separate terminal)
-npm run dev:worker              # optional; needs DATABASE_URL for doclens_worker
+npm run dev:api                 # API on :4000 (terminal 1)
+npm run dev:web                 # web on http://localhost:3000 (terminal 2)
+# Worker (terminal 3): it must connect as doclens_worker, so override DATABASE_URL, which
+# takes precedence over .env. Without a worker, uploads stay queued.
+DATABASE_URL='postgres://doclens_worker:<WORKER_DB_PASSWORD>@127.0.0.1:5432/doclens' npm run dev:worker
 ```
+
+On the host, a local model server is plain `http://127.0.0.1:11434/v1` (Ollama); the HTTPS rule
+applies only in production. `npm run dev:api` and `dev:worker` build the shared contracts and
+generate the Prisma client first.
 
 Logs are JSON; pipe them through `npx pino-pretty`. Design records:
 [architecture](docs/02-architecture.md), [database](docs/03-database-design.md),
@@ -443,31 +459,30 @@ Logs are JSON; pipe them through `npx pino-pretty`. Design records:
 
 ## Final verification
 
-Release run on 2026-12-13 (Linux, Node 26.13.1, Docker 29.9). A clean install (`node_modules` and
-all build output deleted, then `npm ci`) was verified earlier the same day with no warnings and
-`npm audit` reporting 0 vulnerabilities. After the final corrections every result below was
-actually observed:
+Results actually observed (Linux, Node 26.13.1, Docker 29.9).
 
-- `npm run format:check`, `lint`, `typecheck`, `build`: passed.
-- `npm test`: 245 passed (contracts 10, API 177, web 58).
-- `npm run test:integration` (self-provisioned pgvector container, runtime roles): 190/190
-  passed. This includes the **mocked** RAG evaluation (8/8, stand-in model), the refusal of
-  uploads, replacements and retries without a provider, and the commit-time lock timeout
-  returning a retryable 503 with nothing stored.
-- `npm run eval:live -w @doclens/api` (**real model**): 8 skipped without a provider. With local
-  Ollama models: 6/8 and 5/8 in two full runs (see [Evaluation results](#evaluation-results)). No
-  OpenAI results (account without credits).
-- `docker compose -f compose.yaml -f compose.e2e.yaml up --build --wait`: all services healthy;
-  `upload-smoke.sh` and `ask-smoke.sh` passed through the web proxy; no document text in the
-  service logs. (`oversize-check.sh` and the migration-credential check passed in the earlier
-  run the same day.)
-- `npm run test:e2e`: 19/19 passed (desktop 1440 px, tablet 1024 px, phone 390 px), including
-  the release journey and the "no AI provider configured" upload message.
-- `docker compose up --build --wait` with `OPENAI_API_KEY` and `GENERATION_MODEL` empty: healthy;
-  an upload returned `503 PROVIDER_UNAVAILABLE` with the configuration message and created
-  nothing; readiness OK; the API and worker logged that the key is not set.
-- Fresh clone with only `.env` filled (earlier run the same day, no key): migrations ran,
-  pgvector 1.0.0 installed, API connected as `doclens_app` and worker as `doclens_worker`
-  (neither superuser nor BYPASSRLS), data and session survived `docker compose down` and `up`.
-- Gitleaks on the working tree and on the full history: no leaks.
-- **GitHub Actions: not run** (nothing pushed). No CI result exists yet.
+- **GitHub Actions** on commit `b8efdbe` (2026-12-14): secret scan (Gitleaks, full history);
+  lint, typecheck, unit and integration tests and build; Docker Compose health, shell smoke tests
+  and Playwright: all passed.
+- **Locally, same code:** `format:check`, `lint`, `typecheck`, `build` passed; `npm test` 259
+  passed (contracts 10, API 191, web 58); `npm run test:integration` 194/194 (self-provisioned
+  pgvector container, runtime roles), including the **mocked** RAG evaluation (8/8, stand-in
+  model), re-embedding after a model change, and the refusal of uploads without a provider;
+  `npm run test:e2e` 19/19 at 1440, 1024 and 390 px against the stub stack, after
+  `upload-smoke.sh` and `ask-smoke.sh` passed.
+- **README instructions on a fresh clone (2026-12-14):**
+  - Quick start without an AI key: `docker compose up --build --wait` became healthy in about
+    40 s; `/health/live` and `/health/ready` returned ok.
+  - The stub stack: healthy; `upload-smoke.sh` and `ask-smoke.sh` passed.
+  - Host development with local Ollama models: `npm ci` (0 vulnerabilities), database, migration,
+    `dev:api`, `dev:web` and `dev:worker` as documented; `ask-smoke.sh` through the web app
+    passed with a real answer citing page 2. This run found that `dev:api` and `dev:worker`
+    failed on a fresh clone because the Prisma client had not been generated; the scripts now
+    generate it.
+- **Real models:** no OpenAI results (account without credits). Local Ollama models: see
+  [Evaluation results](#evaluation-results), including a real embedding-model switch.
+- Earlier on 2026-12-13: a clean `npm ci` with no warnings and `npm audit` reporting 0
+  vulnerabilities; `docker compose up` with no AI key refused an upload with
+  `503 PROVIDER_UNAVAILABLE` and created nothing; the API connected as `doclens_app` and the
+  worker as `doclens_worker` (neither superuser nor BYPASSRLS); data and sessions survived
+  `docker compose down` and `up`; `oversize-check.sh` passed.
